@@ -1,27 +1,17 @@
-"""
-Module logging tập trung cho RAG Pipeline.
-Ghi log ra file (logs/rag_debug_<timestamp>.txt) và stderr đồng thời.
-Dùng cho debug terminal riêng biệt theo dõi từng bước xử lý.
-"""
+"""Centralized logging module for the RAG pipeline."""
 
 import os
 import sys
-import time
 import logging
 from datetime import datetime
 from typing import List, Dict, Any, Optional
-
 
 _rag_logger: Optional[logging.Logger] = None
 _log_file_path: Optional[str] = None
 
 
 def setup_logger(log_dir: str = "logs", log_to_console: bool = False) -> logging.Logger:
-    """
-    Khởi tạo logger, ghi toàn bộ dữ liệu debug ra file txt.
-    Cửa sổ terminal bên trái (LOG / log_viewer.py) sẽ đọc từ file này để hiển thị.
-    Terminal chính (hoi_dap / Streamlit) giữ sạch, không in debug rác.
-    """
+    """Initialize file logger and optional console stream handler."""
     global _rag_logger, _log_file_path
 
     if _rag_logger is not None:
@@ -37,16 +27,14 @@ def setup_logger(log_dir: str = "logs", log_to_console: bool = False) -> logging
 
     fmt = logging.Formatter(
         fmt="%(asctime)s | %(levelname)-5s | %(message)s",
-        datefmt="%H:%M:%S"
+        datefmt="%H:%M:%S",
     )
 
-    # Handler ghi ra file (cửa sổ LOG sẽ đọc realtime từ file này)
     fh = logging.FileHandler(_log_file_path, encoding="utf-8")
     fh.setLevel(logging.DEBUG)
     fh.setFormatter(fmt)
     logger.addHandler(fh)
 
-    # Chỉ in ra console nếu được yêu cầu cụ thể (mặc định False để terminal tương tác sạch sẽ)
     if log_to_console:
         sh = logging.StreamHandler(sys.stderr)
         sh.setLevel(logging.DEBUG)
@@ -54,23 +42,24 @@ def setup_logger(log_dir: str = "logs", log_to_console: bool = False) -> logging
         logger.addHandler(sh)
 
     _rag_logger = logger
-    logger.info(f"Logger khởi động. File log: {_log_file_path}")
+    logger.info(f"Logger initialized. Output log file: {_log_file_path}")
     return logger
 
 
 def get_logger() -> logging.Logger:
-    """Lấy logger hiện tại, tự động khởi tạo nếu chưa có."""
+    """Retrieve existing logger or initialize a new one if not configured."""
     if _rag_logger is None:
         return setup_logger()
     return _rag_logger
 
 
 def get_log_file_path() -> Optional[str]:
+    """Return the active log file path."""
     return _log_file_path
 
 
 def log_step(step: int, title: str, data: Any = None):
-    """Ghi một bước xử lý có đánh số vào log."""
+    """Log an execution step with optional payload data."""
     logger = get_logger()
     sep = "─" * 60
     logger.debug(f"\n{sep}")
@@ -89,18 +78,19 @@ def log_step(step: int, title: str, data: Any = None):
 
 
 def log_query_start(query: str, method: str, top_k: int, use_rerank: bool):
+    """Log query metadata at the start of pipeline execution."""
     logger = get_logger()
     sep = "=" * 60
     logger.info(f"\n{sep}")
-    logger.info(f"QUERY MỚI: {query!r}")
-    logger.info(
-        f"Cấu hình: method={method}, top_k={top_k}, use_rerank={use_rerank}")
+    logger.info(f"NEW QUERY: {query!r}")
+    logger.info(f"Config: method={method}, top_k={top_k}, use_rerank={use_rerank}")
     logger.info(sep)
 
 
 def log_bm25_results(candidates: List[Dict[str, Any]]):
+    """Log BM25 candidate retrieval results."""
     logger = get_logger()
-    logger.debug(f"[BM25] Trả về {len(candidates)} ứng viên:")
+    logger.debug(f"[BM25] Retrieved {len(candidates)} candidates:")
     for c in candidates:
         logger.debug(
             f"  Rank {c.get('rank','-')} | score={c.get('bm25_score', c.get('score',0)):.4f} "
@@ -109,8 +99,9 @@ def log_bm25_results(candidates: List[Dict[str, Any]]):
 
 
 def log_dense_results(candidates: List[Dict[str, Any]]):
+    """Log dense vector search results."""
     logger = get_logger()
-    logger.debug(f"[Dense] Trả về {len(candidates)} ứng viên:")
+    logger.debug(f"[Dense] Retrieved {len(candidates)} candidates:")
     for c in candidates:
         logger.debug(
             f"  Rank {c.get('rank','-')} | score={c.get('dense_score', c.get('score',0)):.4f} "
@@ -119,8 +110,9 @@ def log_dense_results(candidates: List[Dict[str, Any]]):
 
 
 def log_hybrid_results(candidates: List[Dict[str, Any]]):
+    """Log hybrid RRF merged candidates."""
     logger = get_logger()
-    logger.debug(f"[Hybrid RRF] Sau gộp: {len(candidates)} ứng viên:")
+    logger.debug(f"[Hybrid RRF] Fused {len(candidates)} candidates:")
     for c in candidates:
         logger.debug(
             f"  Rank {c.get('rank','-')} | rrf={c.get('score',0):.6f} "
@@ -130,9 +122,9 @@ def log_hybrid_results(candidates: List[Dict[str, Any]]):
 
 
 def log_rerank_results(candidates: List[Dict[str, Any]]):
+    """Log reranker final ranked chunks."""
     logger = get_logger()
-    logger.debug(
-        f"[Reranker] Sau xếp hạng lại: {len(candidates)} chunk cuối cùng:")
+    logger.debug(f"[Reranker] Final reranked {len(candidates)} chunks:")
     for c in candidates:
         logger.debug(
             f"  Rank {c.get('rank','-')} | soft={c.get('rerank_score',0):.4f} "
@@ -142,31 +134,31 @@ def log_rerank_results(candidates: List[Dict[str, Any]]):
 
 
 def log_refusal_check(max_score: float, threshold: float, refused: bool):
+    """Log refusal gate decision."""
     logger = get_logger()
-    status = "TỪ CHỐI (out-of-domain)" if refused else "CHẤP NHẬN"
-    logger.debug(
-        f"[Refusal Gate] max_score={max_score:.4f}, threshold={threshold:.4f} → {status}"
-    )
+    status = "REFUSED (out-of-domain)" if refused else "ACCEPTED"
+    logger.debug(f"[Refusal Gate] max_score={max_score:.4f}, threshold={threshold:.4f} -> {status}")
 
 
 def log_prompt(prompt: str, token_estimate: int):
+    """Log LLM prompt preview."""
     logger = get_logger()
-    logger.debug(f"[Prompt → LLM] ~{token_estimate} ký tự")
-    # Chỉ in 500 ký tự đầu để tránh spam log
-    preview = prompt[:500].replace(
-        "\n", "↵") + ("..." if len(prompt) > 500 else "")
+    logger.debug(f"[Prompt -> LLM] ~{token_estimate} chars")
+    preview = prompt[:500].replace("\n", " ") + ("..." if len(prompt) > 500 else "")
     logger.debug(f"  Preview: {preview}")
 
 
 def log_llm_output(raw: str, cleaned: str, citations: List[int], hallucinated: List[int]):
+    """Log generated LLM output and citation parsing metrics."""
     logger = get_logger()
-    logger.debug(
-        f"[LLM Output Raw] ({len(raw)} ký tự): {raw[:300].replace(chr(10), '↵')}...")
-    logger.debug(f"[LLM Output Cleaned] ({len(cleaned)} ký tự)")
-    logger.debug(f"[Citations] Hợp lệ: {citations} | Bịa đặt: {hallucinated}")
+    raw_preview = raw[:300].replace("\n", " ")
+    logger.debug(f"[LLM Output Raw] ({len(raw)} chars): {raw_preview}...")
+    logger.debug(f"[LLM Output Cleaned] ({len(cleaned)} chars)")
+    logger.debug(f"[Citations] Valid: {citations} | Hallucinated: {hallucinated}")
 
 
 def log_latency(timings: Dict[str, float]):
+    """Log step-by-step latency metrics in milliseconds."""
     logger = get_logger()
     logger.info(
         f"[Latency] retrieve={timings.get('retrieve_ms',0):.0f}ms | "

@@ -1,21 +1,23 @@
-"""Module Cross-Encoder Reranker cho tiếng Việt (thanhtantran/Vietnamese_Reranker) đã chuẩn hóa Sigmoid."""
+"""Cross-Encoder reranking module for Vietnamese candidate passages with Sigmoid calibration."""
 
+from typing import List, Dict, Any
 import numpy as np
 import torch
-from typing import List, Dict, Any
 from sentence_transformers import CrossEncoder
 
 
 def sigmoid(x: float) -> float:
-    """Hàm kích hoạt Sigmoid đưa logit thô của Cross-Encoder về khoảng xác suất [0, 1]."""
+    """Compute standard logistic sigmoid function mapping logits to (0, 1)."""
     return float(1.0 / (1.0 + np.exp(-float(x))))
 
 
 class VietnameseReranker:
+    """Reranker using a Cross-Encoder with convex score combination."""
+
     def __init__(self, model_name: str = "thanhtantran/Vietnamese_Reranker", device: str = "cpu"):
         self.model_name = model_name
         self.device = device if (torch.cuda.is_available() and device == "cuda") else "cpu"
-        print(f"[*] Khởi tạo Reranker Model: {model_name} trên {self.device}...")
+        print(f"[*] Initializing Cross-Encoder reranker: {model_name} on {self.device}...")
         self.model = CrossEncoder(model_name, max_length=512, device=self.device)
 
     def rerank(
@@ -23,13 +25,12 @@ class VietnameseReranker:
         query: str,
         candidate_chunks: List[Dict[str, Any]],
         top_k: int = 5,
-        alpha: float = 0.75
+        alpha: float = 0.75,
     ) -> List[Dict[str, Any]]:
         """
-        Chấm điểm từng cặp (query, chunk_text) và xếp hạng lại bằng Soft Re-ranking chuẩn hóa:
+        Score (query, passage) pairs and apply soft reranking:
             r_prob = sigmoid(r_raw)
             soft_score = alpha * r_prob + (1 - alpha) * dense_score
-        Đảm bảo cả r_prob và dense_score đều nằm trong [0, 1] trước khi kết hợp lồi.
         """
         if not candidate_chunks:
             return []
@@ -44,7 +45,6 @@ class VietnameseReranker:
             r_prob = sigmoid(r_raw)
             d_score = float(chunk.get("dense_score", 0.0))
 
-            # Kết hợp hai phân phối xác suất đã chuẩn hóa [0, 1]
             if d_score > 0.0:
                 soft_score = alpha * r_prob + (1.0 - alpha) * d_score
             else:

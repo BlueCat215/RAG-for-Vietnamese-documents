@@ -1,26 +1,26 @@
 """
-Script kiem tra moi truong va phan cung (Smoke Test) cho du an RAG tieng Viet.
+Environment, hardware, and dependency smoke test for the RAG project.
 """
 
 import sys
 import os
 
-# Ep stdout ho tro UTF-8 tren Windows console
 if sys.platform == "win32":
-    import io
-    sys.stdout = io.TextIOWrapper(
-        sys.stdout.buffer, encoding="utf-8", errors="replace")
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        import io
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 
-def run_smoke_test():
+def run_smoke_test() -> None:
+    """Check Python environment, CUDA GPU status, and required ML libraries."""
     print("=" * 60)
-    print("[*] SMOKE TEST - KIEM TRA PHAN CUNG & MOI TRUONG DU AN RAG")
+    print("ENVIRONMENT AND DEPENDENCY SMOKE TEST")
     print("=" * 60)
 
-    # 1. Python version
     print(f"[+] Python Version: {sys.version.split()[0]}")
 
-    # 2. PyTorch & CUDA
     try:
         import torch
         print(f"[+] PyTorch Version: {torch.__version__}")
@@ -29,58 +29,49 @@ def run_smoke_test():
 
         if cuda_available:
             gpu_name = torch.cuda.get_device_name(0)
-            total_vram = torch.cuda.get_device_properties(
-                0).total_memory / (1024 ** 3)
+            total_vram = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
             print(f"[+] GPU Name: {gpu_name}")
-            print(f"[+] Tong dung luong VRAM: {total_vram:.2f} GB")
+            print(f"[+] Total VRAM: {total_vram:.2f} GB")
 
             if total_vram <= 4.5:
-                print("    -> Phat hien GPU ~4GB VRAM (RTX 3050 hoac tuong duong).")
-                print(
-                    "    -> He thong se tu dong kich hoat Quantization 4-bit cho LLM va Reranker CPU.")
+                print("    -> GPU VRAM <= 4.5GB detected. 4-bit quantization and CPU reranker recommended.")
         else:
-            print(
-                "    [!] Canh bao: PyTorch dang chay tren CPU (chua nhan GPU CUDA).")
+            print("    [!] Warning: PyTorch is running on CPU (CUDA not detected).")
     except ImportError:
-        print("    [!] PyTorch chua duoc cai dat.")
+        print("    [!] PyTorch is not installed.")
 
-    # 3. BitsAndBytes (4-bit quantization)
     print("-" * 60)
-    print("[*] Kiem tra thu vien BitsAndBytes (4-bit quantization)...")
+    print("[*] Checking BitsAndBytes (4-bit quantization)...")
     try:
         import bitsandbytes as bnb
-        print("[+] bitsandbytes: Da cai dat thanh cong!")
+        print("[+] bitsandbytes: Installed.")
     except ImportError:
-        print(
-            "    [!] Chua co bitsandbytes. Tren Windows co the cai qua: pip install bitsandbytes")
+        print("    [!] bitsandbytes not found.")
 
-    # 4. Sentence-Transformers & FAISS
     print("-" * 60)
-    print("[*] Kiem tra Sentence-Transformers & FAISS...")
+    print("[*] Checking Sentence-Transformers and FAISS...")
     try:
         import sentence_transformers
-        print(
-            f"[+] sentence-transformers: {sentence_transformers.__version__}")
+        print(f"[+] sentence-transformers: {sentence_transformers.__version__}")
     except ImportError:
-        print("    [!] Chua cai dat sentence-transformers.")
+        print("    [!] sentence-transformers not found.")
 
     try:
         import faiss
         print(f"[+] FAISS: {faiss.__version__}")
     except ImportError:
-        print("    [!] Chua cai dat faiss-cpu.")
+        print("    [!] faiss not found.")
 
-    # 5. Xu ly tieng Viet
     print("-" * 60)
-    print("[*] Kiem tra thu vien xu ly tieng Viet...")
+    print("[*] Checking NLP libraries...")
     try:
         import underthesea
         print(f"[+] underthesea: {underthesea.__version__}")
     except ImportError:
-        print("    [!] Chua cai dat underthesea.")
+        print("    [!] underthesea not found.")
 
     print("=" * 60)
-    print("[+] HOAN TAT KIEM TRA SO BO MOI TRUONG!")
+    print("[+] ENVIRONMENT SMOKE TEST COMPLETED.")
     print("=" * 60)
 
 

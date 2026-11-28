@@ -1,14 +1,17 @@
 """
-Script vẽ đồ thị thực nghiệm định lượng phục vụ báo cáo khoa học và luận văn (NLP-21).
-Đọc dữ liệu từ thư mục results/ và xuất các biểu đồ chất lượng cao (300 DPI) vào results/figures/.
+Publication-quality plotting script for empirical evaluation results.
+Reads evaluation summaries from results/ and generates 300 DPI figures in results/figures/.
 """
 
 import os
 import sys
 import re
 import math
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
 
-# Cấu hình UTF-8 cho Windows console
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -20,14 +23,9 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
     except Exception:
         pass
 
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import seaborn as sns
 
-
-def setup_plotting_style():
-    """Thiết lập phong cách hiển thị chuẩn cho báo cáo học thuật."""
+def setup_plotting_style() -> None:
+    """Configure matplotlib and seaborn aesthetic defaults for academic figures."""
     sns.set_theme(style="whitegrid", palette="deep")
     plt.rcParams.update({
         "font.family": "sans-serif",
@@ -43,15 +41,15 @@ def setup_plotting_style():
 
 
 def parse_ci(ci_str: str) -> tuple[float, float]:
-    """Phân tích chuỗi khoảng tin cậy '[0.756, 0.887]' thành (lower, upper)."""
+    """Parse confidence interval string '[lower, upper]' into a float tuple."""
     match = re.search(r"\[([\d\.]+),\s*([\d\.]+)\]", str(ci_str))
     if match:
         return float(match.group(1)), float(match.group(2))
     return 0.0, 0.0
 
 
-def plot_fig1_recall_curve(df: pd.DataFrame, out_dir: str):
-    """Biểu đồ 1: Đường cong hội tụ Recall@K (K = 1, 2, 3, 5, 10)."""
+def plot_fig1_recall_curve(df: pd.DataFrame, out_dir: str) -> None:
+    """Figure 1: Recall@K convergence curve across K values (1, 2, 3, 5, 10)."""
     k_cols = ["Recall@1", "Recall@2", "Recall@3", "Recall@5", "Recall@10"]
     k_vals = [1, 2, 3, 5, 10]
 
@@ -62,9 +60,7 @@ def plot_fig1_recall_curve(df: pd.DataFrame, out_dir: str):
 
     for i, row in df.iterrows():
         method_name = row["Method"]
-        # Đơn giản hóa tên hiển thị
-        label = method_name.replace(
-            " (Baseline)", "").replace(" (Đề xuất)", "")
+        label = method_name.replace(" (Baseline)", "").replace(" (Đề xuất)", "")
         recalls = [row[c] * 100 for c in k_cols]
 
         ax.plot(
@@ -75,40 +71,43 @@ def plot_fig1_recall_curve(df: pd.DataFrame, out_dir: str):
             linestyle=linestyles[i % len(linestyles)],
             linewidth=2.2,
             markersize=7,
-            label=f"{label} (R@1={row['Recall@1']*100:.1f}%)"
+            label=f"{label} (R@1={row['Recall@1']*100:.1f}%)",
         )
 
-    ax.set_title("Đường cong hội tụ Recall@K trên tập Kiểm thử (Test Set - 84 câu)",
-                 fontsize=13, fontweight="bold", pad=12)
+    ax.set_title(
+        "Đường cong hội tụ Recall@K trên tập Kiểm thử (Test Set - 84 câu)",
+        fontsize=13,
+        fontweight="bold",
+        pad=12,
+    )
     ax.set_xlabel("Ngưỡng K (Số đoạn văn bản lấy ra)", fontsize=11, labelpad=8)
-    ax.set_ylabel("Tỷ lệ tìm thấy bằng chứng - Recall@K (%)",
-                  fontsize=11, labelpad=8)
+    ax.set_ylabel("Tỷ lệ tìm thấy bằng chứng - Recall@K (%)", fontsize=11, labelpad=8)
     ax.set_xticks(k_vals)
     min_rec = min(min(row[c] * 100 for c in k_cols) for _, row in df.iterrows())
     max_rec = max(max(row[c] * 100 for c in k_cols) for _, row in df.iterrows())
     ax.set_ylim(max(0, math.floor(min_rec / 5) * 5 - 5), min(102, math.ceil(max_rec / 5) * 5 + 5))
-    ax.legend(title="Phương pháp", fontsize=9.5, title_fontsize=10,
-              loc="lower right", framealpha=0.95)
+    ax.legend(title="Phương pháp", fontsize=9.5, title_fontsize=10, loc="lower right", framealpha=0.95)
 
     out_path = os.path.join(out_dir, "fig1_recall_curve.png")
     plt.savefig(out_path, dpi=300)
     plt.close()
-    print(f"[+] Đã lưu Biểu đồ 1: {out_path}")
+    print(f"[+] Saved Figure 1: {out_path}")
 
 
-def plot_fig2_mrr_ndcg(df: pd.DataFrame, out_dir: str):
-    """Biểu đồ 2: So sánh MRR (có Error Bar 95% CI) và nDCG@10."""
+def plot_fig2_mrr_ndcg(df: pd.DataFrame, out_dir: str) -> None:
+    """Figure 2: MRR (with 95% bootstrap CI) and nDCG@10 comparison bar chart."""
     fig, ax = plt.subplots(figsize=(8.5, 5.2))
 
-    methods = [m.replace(" (Baseline)", "").replace(
-        " (Đề xuất)", "") for m in df["Method"]]
+    methods = [
+        m.replace(" (Baseline)", "").replace(" (Đề xuất)", "")
+        for m in df["Method"]
+    ]
     x = np.arange(len(methods))
     width = 0.35
 
     mrr_vals = df["MRR"].values
     ndcg_vals = df["nDCG@10"].values
 
-    # Tính toán độ dài râu sai số CI
     yerr_lower = []
     yerr_upper = []
     for i, row in df.iterrows():
@@ -131,7 +130,7 @@ def plot_fig2_mrr_ndcg(df: pd.DataFrame, out_dir: str):
         label="MRR (Kèm 95% Bootstrap CI)",
         edgecolor="black",
         linewidth=0.6,
-        alpha=0.9
+        alpha=0.9,
     )
 
     rects2 = ax.bar(
@@ -142,22 +141,40 @@ def plot_fig2_mrr_ndcg(df: pd.DataFrame, out_dir: str):
         label="nDCG@10 (Đánh giá xếp hạng chuẩn)",
         edgecolor="black",
         linewidth=0.6,
-        alpha=0.9
+        alpha=0.9,
     )
 
-    # Hiển thị số liệu trên đỉnh cột
     for rect in rects1:
         h = rect.get_height()
-        ax.annotate(f"{h:.3f}", xy=(rect.get_x() + rect.get_width() / 2, h),
-                    xytext=(0, 10), textcoords="offset points", ha="center", va="bottom", fontsize=8.5, fontweight="bold")
+        ax.annotate(
+            f"{h:.3f}",
+            xy=(rect.get_x() + rect.get_width() / 2, h),
+            xytext=(0, 10),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+        )
 
     for rect in rects2:
         h = rect.get_height()
-        ax.annotate(f"{h:.3f}", xy=(rect.get_x() + rect.get_width() / 2, h),
-                    xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=8.5)
+        ax.annotate(
+            f"{h:.3f}",
+            xy=(rect.get_x() + rect.get_width() / 2, h),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+        )
 
-    ax.set_title("So sánh Chất lượng Xếp hạng: MRR và nDCG@10 (Tập Test)",
-                 fontsize=13, fontweight="bold", pad=12)
+    ax.set_title(
+        "So sánh Chất lượng Xếp hạng: MRR và nDCG@10 (Tập Test)",
+        fontsize=13,
+        fontweight="bold",
+        pad=12,
+    )
     ax.set_ylabel("Điểm số [0.0 - 1.0]", fontsize=11, labelpad=8)
     ax.set_xticks(x)
     ax.set_xticklabels(methods, fontsize=10)
@@ -169,22 +186,20 @@ def plot_fig2_mrr_ndcg(df: pd.DataFrame, out_dir: str):
     out_path = os.path.join(out_dir, "fig2_mrr_ndcg.png")
     plt.savefig(out_path, dpi=300)
     plt.close()
-    print(f"[+] Đã lưu Biểu đồ 2: {out_path}")
+    print(f"[+] Saved Figure 2: {out_path}")
 
 
-def plot_fig3_category_breakdown(df_bd: pd.DataFrame, out_dir: str):
-    """Biểu đồ 3: Phân tích tách nhóm: Tra cứu Từ khóa vs Khẩu ngữ đời sống."""
+def plot_fig3_category_breakdown(df_bd: pd.DataFrame, out_dir: str) -> None:
+    """Figure 3: Stratified category breakdown (Lexical/Numeric vs Colloquial/Paraphrase)."""
     fig, ax = plt.subplots(figsize=(9, 5.2))
 
-    # Tách 2 nhóm
-    categories = df_bd["Category"].unique()
-    lex_df = df_bd[df_bd["Category"].str.contains(
-        "Lexical|Từ khóa", case=False, na=False)]
-    para_df = df_bd[df_bd["Category"].str.contains(
-        "Paraphrase|Khẩu ngữ", case=False, na=False)]
+    lex_df = df_bd[df_bd["Category"].str.contains("Lexical|Từ khóa", case=False, na=False)]
+    para_df = df_bd[df_bd["Category"].str.contains("Paraphrase|Khẩu ngữ", case=False, na=False)]
 
-    methods = [m.replace(" (Baseline)", "").replace(
-        " (Đề xuất)", "") for m in lex_df["Method"]]
+    methods = [
+        m.replace(" (Baseline)", "").replace(" (Đề xuất)", "")
+        for m in lex_df["Method"]
+    ]
     x = np.arange(len(methods))
     width = 0.35
 
@@ -199,7 +214,7 @@ def plot_fig3_category_breakdown(df_bd: pd.DataFrame, out_dir: str):
         label="Nhóm Từ khóa / Số liệu (39 câu)",
         edgecolor="black",
         linewidth=0.6,
-        alpha=0.88
+        alpha=0.88,
     )
 
     rects2 = ax.bar(
@@ -210,21 +225,40 @@ def plot_fig3_category_breakdown(df_bd: pd.DataFrame, out_dir: str):
         label="Nhóm Khẩu ngữ tự nhiên (45 câu)",
         edgecolor="black",
         linewidth=0.6,
-        alpha=0.88
+        alpha=0.88,
     )
 
     for rect in rects1:
         h = rect.get_height()
-        ax.annotate(f"{h:.3f}", xy=(rect.get_x() + rect.get_width() / 2, h),
-                    xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=8.5, fontweight="bold")
+        ax.annotate(
+            f"{h:.3f}",
+            xy=(rect.get_x() + rect.get_width() / 2, h),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+        )
 
     for rect in rects2:
         h = rect.get_height()
-        ax.annotate(f"{h:.3f}", xy=(rect.get_x() + rect.get_width() / 2, h),
-                    xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=8.5)
+        ax.annotate(
+            f"{h:.3f}",
+            xy=(rect.get_x() + rect.get_width() / 2, h),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+        )
 
-    ax.set_title("Năng lực Truy hồi theo Loại câu hỏi: Từ khóa chuẩn vs Khẩu ngữ",
-                 fontsize=13, fontweight="bold", pad=12)
+    ax.set_title(
+        "Năng lực Truy hồi theo Loại câu hỏi: Từ khóa chuẩn vs Khẩu ngữ",
+        fontsize=13,
+        fontweight="bold",
+        pad=12,
+    )
     ax.set_ylabel("Điểm MRR", fontsize=11, labelpad=8)
     ax.set_xticks(x)
     ax.set_xticklabels(methods, fontsize=10)
@@ -236,15 +270,17 @@ def plot_fig3_category_breakdown(df_bd: pd.DataFrame, out_dir: str):
     out_path = os.path.join(out_dir, "fig3_category_breakdown.png")
     plt.savefig(out_path, dpi=300)
     plt.close()
-    print(f"[+] Đã lưu Biểu đồ 3: {out_path}")
+    print(f"[+] Saved Figure 3: {out_path}")
 
 
-def plot_fig4_latency_tradeoff(df: pd.DataFrame, out_dir: str):
-    """Biểu đồ 4: Đánh đổi Chất lượng (MRR) và Độ trễ (Latency ms) trên thang Log."""
+def plot_fig4_latency_tradeoff(df: pd.DataFrame, out_dir: str) -> None:
+    """Figure 4: Latency vs MRR Pareto efficiency analysis on a logarithmic scale."""
     fig, ax = plt.subplots(figsize=(8.2, 5.2))
 
-    methods = [m.replace(" (Baseline)", "").replace(
-        " (Đề xuất)", "") for m in df["Method"]]
+    methods = [
+        m.replace(" (Baseline)", "").replace(" (Đề xuất)", "")
+        for m in df["Method"]
+    ]
     latencies = df["Latency_mean_ms"].values
     mrrs = df["MRR"].values
 
@@ -265,41 +301,39 @@ def plot_fig4_latency_tradeoff(df: pd.DataFrame, out_dir: str):
             edgecolors="black",
             linewidth=1.2,
             zorder=4,
-            label=f"{m} ({x_val:.1f}ms, MRR={y_val:.3f})"
+            label=f"{m} ({x_val:.1f}ms, MRR={y_val:.3f})",
         )
 
-        # Chú thích vị trí
-        offset_x = 1.15
-        offset_y = 0.005
         if "Weighted RRF" in m:
             ax.annotate(
                 f"{m}\n(Điểm tối ưu: Nhanh hơn 61x)",
                 xy=(x_val, y_val),
                 xytext=(x_val * 0.45, y_val + 0.022),
-                arrowprops=dict(facecolor="#2ca02c",
-                                shrink=0.08, width=1.5, headwidth=6),
+                arrowprops=dict(facecolor="#2ca02c", shrink=0.08, width=1.5, headwidth=6),
                 fontsize=9,
                 fontweight="bold",
                 color="#1b5e20",
-                ha="center"
+                ha="center",
             )
         elif "Reranker" in m:
             ax.annotate(
                 f"{m}\n(9,320ms - Nặng CPU)",
                 xy=(x_val, y_val),
                 xytext=(x_val * 0.4, y_val - 0.03),
-                arrowprops=dict(facecolor="#d62728",
-                                shrink=0.08, width=1.5, headwidth=6),
+                arrowprops=dict(facecolor="#d62728", shrink=0.08, width=1.5, headwidth=6),
                 fontsize=8.5,
                 color="#b71c1c",
-                ha="center"
+                ha="center",
             )
 
     ax.set_xscale("log")
-    ax.set_title("Đánh đổi giữa Độ trễ (Latency ms) và Độ chính xác (MRR)",
-                 fontsize=13, fontweight="bold", pad=12)
-    ax.set_xlabel("Thời gian phản hồi trung bình (ms, Thang log)",
-                  fontsize=11, labelpad=8)
+    ax.set_title(
+        "Đánh đổi giữa Độ trễ (Latency ms) và Độ chính xác (MRR)",
+        fontsize=13,
+        fontweight="bold",
+        pad=12,
+    )
+    ax.set_xlabel("Thời gian phản hồi trung bình (ms, Thang log)", fontsize=11, labelpad=8)
     ax.set_ylabel("Mean Reciprocal Rank (MRR)", fontsize=11, labelpad=8)
     ax.set_ylim(0.70, 0.88)
     ax.grid(True, which="both", linestyle="--", alpha=0.5)
@@ -308,18 +342,18 @@ def plot_fig4_latency_tradeoff(df: pd.DataFrame, out_dir: str):
     out_path = os.path.join(out_dir, "fig4_latency_tradeoff.png")
     plt.savefig(out_path, dpi=300)
     plt.close()
-    print(f"[+] Đã lưu Biểu đồ 4: {out_path}")
+    print(f"[+] Saved Figure 4: {out_path}")
 
 
-def plot_fig5_rag_vs_no_rag(df_gen: pd.DataFrame, out_dir: str):
-    """Biểu đồ 5: So sánh Không dùng RAG (B0) vs Có dùng RAG (B1, B2, B3)."""
+def plot_fig5_rag_vs_no_rag(df_gen: pd.DataFrame, out_dir: str) -> None:
+    """Figure 5: No-retrieval baseline (B0) vs RAG systems (B1-B3) on faithfulness, citation, and F1."""
     fig, ax = plt.subplots(figsize=(9.2, 5.5))
 
     methods = [
         "B0: Không RAG\n(LLM thuần)",
         "B1: RAG\n(BM25)",
         "B2: RAG\n(Dense)",
-        "B3: RAG Đề xuất\n(Hybrid + Rerank)"
+        "B3: RAG Đề xuất\n(Hybrid + Rerank)",
     ]
     x = np.arange(len(methods))
     width = 0.25
@@ -336,7 +370,7 @@ def plot_fig5_rag_vs_no_rag(df_gen: pd.DataFrame, out_dir: str):
         label="Độ chính xác F1 Overlap (%)",
         edgecolor="black",
         linewidth=0.6,
-        alpha=0.9
+        alpha=0.9,
     )
 
     rects2 = ax.bar(
@@ -347,7 +381,7 @@ def plot_fig5_rag_vs_no_rag(df_gen: pd.DataFrame, out_dir: str):
         label="Độ trung thực / Bằng chứng (Faithfulness %)",
         edgecolor="black",
         linewidth=0.6,
-        alpha=0.9
+        alpha=0.9,
     )
 
     rects3 = ax.bar(
@@ -358,41 +392,66 @@ def plot_fig5_rag_vs_no_rag(df_gen: pd.DataFrame, out_dir: str):
         label="Tỷ lệ trích dẫn nguồn (Citation Rate %)",
         edgecolor="black",
         linewidth=0.6,
-        alpha=0.9
+        alpha=0.9,
     )
 
-    # Hiển thị số liệu trên đỉnh cột
     for rect in rects1:
         h = rect.get_height()
-        ax.annotate(f"{h:.1f}%", xy=(rect.get_x() + rect.get_width() / 2, h),
-                    xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=8.5, fontweight="bold")
+        ax.annotate(
+            f"{h:.1f}%",
+            xy=(rect.get_x() + rect.get_width() / 2, h),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+        )
 
     for rect in rects2:
         h = rect.get_height()
-        ax.annotate(f"{h:.1f}%", xy=(rect.get_x() + rect.get_width() / 2, h),
-                    xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=8.5, fontweight="bold")
+        ax.annotate(
+            f"{h:.1f}%",
+            xy=(rect.get_x() + rect.get_width() / 2, h),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+        )
 
     for rect in rects3:
         h = rect.get_height()
-        ax.annotate(f"{h:.0f}%", xy=(rect.get_x() + rect.get_width() / 2, h),
-                    xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=8.5)
+        ax.annotate(
+            f"{h:.0f}%",
+            xy=(rect.get_x() + rect.get_width() / 2, h),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+        )
 
     f1_b0 = f1_vals[0] if len(f1_vals) > 0 else 0
     ax.annotate(
         "B0 (Không RAG):\n0% Bằng chứng\n(Ảo giác 100%)",
         xy=(0, f1_b0),
         xytext=(0.2, 50),
-        arrowprops=dict(facecolor="#d62728", shrink=0.08,
-                        width=1.5, headwidth=6),
+        arrowprops=dict(facecolor="#d62728", shrink=0.08, width=1.5, headwidth=6),
         fontsize=9,
         fontweight="bold",
         color="#b71c1c",
         ha="center",
-        bbox=dict(boxstyle="round,pad=0.4", fc="#ffebee", ec="#ef9a9a", lw=1)
+        bbox=dict(boxstyle="round,pad=0.4", fc="#ffebee", ec="#ef9a9a", lw=1),
     )
 
-    ax.set_title("So sánh Đột phá: Khi KHÔNG DÙNG RAG (B0) vs CÓ DÙNG RAG (B1 - B3)",
-                 fontsize=13, fontweight="bold", pad=14)
+    ax.set_title(
+        "So sánh Đột phá: Khi KHÔNG DÙNG RAG (B0) vs CÓ DÙNG RAG (B1 - B3)",
+        fontsize=13,
+        fontweight="bold",
+        pad=14,
+    )
     ax.set_ylabel("Tỷ lệ phần trăm (%)", fontsize=11, labelpad=8)
     ax.set_xticks(x)
     ax.set_xticklabels(methods, fontsize=10)
@@ -402,7 +461,7 @@ def plot_fig5_rag_vs_no_rag(df_gen: pd.DataFrame, out_dir: str):
     out_path = os.path.join(out_dir, "fig5_rag_vs_no_rag.png")
     plt.savefig(out_path, dpi=300)
     plt.close()
-    print(f"[+] Đã lưu Biểu đồ 5: {out_path}")
+    print(f"[+] Saved Figure 5: {out_path}")
 
 
 def main():
@@ -419,14 +478,14 @@ def main():
     )
 
     if not os.path.exists(test_ablation_file) or not os.path.exists(test_breakdown_file):
-        print(f"[!] Lỗi: Không tìm thấy file dữ liệu thực nghiệm trong results/")
+        print("[!] Error: Experimental evaluation files not found in results/")
         return
 
     df_test = pd.read_csv(test_ablation_file)
     df_bd = pd.read_csv(test_breakdown_file)
 
     print("=" * 60)
-    print("[*] BAT DAU VE BO BIEU DO BAO CAO KHOA HOC (300 DPI)")
+    print("[*] Generating academic figures (300 DPI)...")
     print("=" * 60)
 
     plot_fig1_recall_curve(df_test, out_dir)
@@ -439,7 +498,7 @@ def main():
         plot_fig5_rag_vs_no_rag(df_gen, out_dir)
 
     print("=" * 60)
-    print(f"[+] Hoan tat! Tat ca anh bieu do da duoc luu tai: {out_dir}/")
+    print(f"[+] Completed! All figure artifacts saved to: {out_dir}/")
     print("=" * 60)
 
 

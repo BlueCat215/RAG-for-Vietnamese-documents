@@ -1,21 +1,15 @@
-"""
-Các hàm tiện ích nền tảng cho việc phân đoạn văn bản pháp quy:
-- Chuẩn hóa văn bản pháp luật, Unicode NFC, sửa lỗi font PDF (Ð -> Đ).
-- Định danh chunk (hash) & ước lượng token tiếng Việt.
-- Tra cứu số trang O(log N) bằng bisect.
-- Lọc bỏ header/footer lặp trang và ghép văn bản hoàn chỉnh.
-"""
+"""Utility functions for document chunking, text normalization, and page mapping."""
 
-import re
-import math
 import bisect
 import hashlib
+import math
+import re
 import unicodedata
 from typing import List, Dict, Any, Tuple, Optional
 
 
 def normalize_legal_text(text: Optional[str]) -> str:
-    """Chuẩn hóa NFC, sửa lỗi font 'Ð'/'ð' từ PDF, chuẩn hóa xuống dòng."""
+    """Normalize Unicode NFC, fix common PDF font glyph issues (Ð/ð -> Đ/đ), and standardize newlines."""
     if not text:
         return ""
     text = unicodedata.normalize("NFC", text)
@@ -25,24 +19,24 @@ def normalize_legal_text(text: Optional[str]) -> str:
 
 
 def hash_text(text: str) -> str:
-    """Mã băm ngắn định danh chunk."""
+    """Generate a short hash identifier for text chunks."""
     return hashlib.md5(text.encode("utf-8")).hexdigest()[:10]
 
 
 def estimate_token_count(text: str) -> int:
-    """Ước lượng số token cho tiếng Việt (~1.3 token / âm tiết)."""
+    """Estimate token count for Vietnamese text (~1.3 tokens per word/syllable)."""
     return int(len(text.strip().split()) * 1.3)
 
 
 def get_page_number(char_pos: int, page_starts: List[int], pages: List[int]) -> int:
-    """Tìm số trang theo vị trí ký tự bằng bisect O(log N)."""
+    """Map character offset to page number using binary search in O(log N)."""
     idx = bisect.bisect_right(page_starts, char_pos) - 1
     idx = max(0, min(idx, len(pages) - 1))
     return pages[idx]
 
 
 def trim_span(src: str, s: int, e: int) -> Tuple[int, int]:
-    """Bỏ khoảng trắng hai đầu nhưng vẫn giữ offset tuyệt đối."""
+    """Trim leading and trailing whitespace from slice bounds while maintaining absolute offsets."""
     while s < e and src[s].isspace():
         s += 1
     while e > s and src[e - 1].isspace():
@@ -50,9 +44,18 @@ def trim_span(src: str, s: int, e: int) -> Tuple[int, int]:
     return s, e
 
 
-def make_chunk(doc_id: str, tag: str, idx: int, text: str, page_start: int, page_end: int,
-               heading: str, clause: Optional[str], strategy: str) -> Dict[str, Any]:
-    """Tạo schema chuẩn cho một chunk."""
+def make_chunk(
+    doc_id: str,
+    tag: str,
+    idx: int,
+    text: str,
+    page_start: int,
+    page_end: int,
+    heading: str,
+    clause: Optional[str],
+    strategy: str,
+) -> Dict[str, Any]:
+    """Construct a standardized chunk schema dictionary."""
     return {
         "chunk_id": f"{doc_id}_{tag}_{idx:04d}_{hash_text(text)}",
         "doc_id": doc_id,
@@ -67,7 +70,7 @@ def make_chunk(doc_id: str, tag: str, idx: int, text: str, page_start: int, page
 
 
 def group_by_doc(pages_data: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
-    """Gom nhóm danh sách trang theo doc_id."""
+    """Group page dictionaries by document ID."""
     docs: Dict[str, List[Dict[str, Any]]] = {}
     for p in pages_data:
         docs.setdefault(p["doc_id"], []).append(p)
@@ -75,13 +78,18 @@ def group_by_doc(pages_data: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, A
 
 
 _PAGE_NUM_RE = re.compile(
-    r"^(?:Trang\s+)?\d{1,4}(?:\s*/\s*\d{1,4})?$", re.IGNORECASE)
+    r"^(?:Trang\s+)?\d{1,4}(?:\s*/\s*\d{1,4})?$", re.IGNORECASE
+)
 _STRUCT_LINE_RE = re.compile(r"^(?:Điều|Chương|Mục)\b")
 
 
-def clean_page_texts(doc_pages: List[Dict[str, Any]], min_pages: int = 4,
-                     ratio: float = 0.6, max_len: int = 100) -> List[str]:
-    """Loại bỏ header/footer lặp lại ở >= ratio số trang và số trang đơn thuần."""
+def clean_page_texts(
+    doc_pages: List[Dict[str, Any]],
+    min_pages: int = 4,
+    ratio: float = 0.6,
+    max_len: int = 100,
+) -> List[str]:
+    """Remove repeated headers/footers appearing on >= ratio of pages and standalone page numbers."""
     texts = [normalize_legal_text(p.get("text")) for p in doc_pages]
     repeated = set()
     if len(texts) >= min_pages:
@@ -91,8 +99,10 @@ def clean_page_texts(doc_pages: List[Dict[str, Any]], min_pages: int = 4,
                 if len(ln) <= max_len:
                     counts[ln] = counts.get(ln, 0) + 1
         threshold = max(2, math.ceil(len(texts) * ratio))
-        repeated = {ln for ln, c in counts.items()
-                    if c >= threshold and not _STRUCT_LINE_RE.match(ln)}
+        repeated = {
+            ln for ln, c in counts.items()
+            if c >= threshold and not _STRUCT_LINE_RE.match(ln)
+        }
 
     cleaned = []
     for t in texts:
@@ -106,11 +116,17 @@ def clean_page_texts(doc_pages: List[Dict[str, Any]], min_pages: int = 4,
     return cleaned
 
 
-def build_doc_text(doc_pages: List[Dict[str, Any]], clean: bool = True) -> Tuple[str, List[int], List[int]]:
-    """Ghép các trang thành một chuỗi liên tục kèm mảng offset trang."""
+def build_doc_text(
+    doc_pages: List[Dict[str, Any]],
+    clean: bool = True,
+) -> Tuple[str, List[int], List[int]]:
+    """Concatenate pages into a continuous string with corresponding character offset arrays."""
     doc_pages = sorted(doc_pages, key=lambda x: x["page"])
-    texts = clean_page_texts(doc_pages) if clean else [
-        normalize_legal_text(p.get("text")) for p in doc_pages]
+    texts = (
+        clean_page_texts(doc_pages)
+        if clean
+        else [normalize_legal_text(p.get("text")) for p in doc_pages]
+    )
 
     parts, page_starts, pages = [], [], []
     pos = 0

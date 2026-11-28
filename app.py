@@ -1,4 +1,7 @@
-"""Giao diện Web Hỏi Đáp Quy Chế Đào Tạo Đại Học (RAG Tiếng Việt - NLP-21) đã nâng cấp Streaming và Multi-turn QA."""
+"""
+Streamlit Web User Interface for the Vietnamese University Regulations QA Assistant.
+Features real-time token streaming and multi-turn dialogue context.
+"""
 
 import os
 import subprocess
@@ -6,6 +9,7 @@ import sys
 import re
 import time
 import streamlit as st
+
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
 from src.pipeline import RAGPipeline
@@ -16,13 +20,12 @@ from src import logger as rag_logger
 st.set_page_config(
     page_title="Hỏi Đáp Quy Chế Đào Tạo (RAG Tiếng Việt)",
     page_icon="🎓",
-    layout="wide"
+    layout="wide",
 )
 
 
-# ── Khởi tạo Logger và spawn Debug Terminal ─────────────────────────────────
-def _init_debug_terminal():
-    """Khởi động logger và mở một terminal riêng hiển thị log realtime."""
+def _init_debug_terminal() -> None:
+    """Initialize file logger and spawn real-time terminal viewer on Windows."""
     if st.session_state.get("_debug_terminal_spawned"):
         return
     log = rag_logger.setup_logger(log_dir="logs")
@@ -30,31 +33,31 @@ def _init_debug_terminal():
     if log_path and sys.platform == "win32":
         try:
             subprocess.Popen(
-                ["cmd", "/k", f"python log_viewer.py --file \"{log_path}\""],
+                ["cmd", "/k", f'python log_viewer.py --file "{log_path}"'],
                 creationflags=subprocess.CREATE_NEW_CONSOLE,
-                cwd=os.getcwd()
+                cwd=os.getcwd(),
             )
         except Exception as e:
-            log.warning(f"Không mở được debug terminal: {e}")
+            log.warning(f"Could not spawn debug terminal: {e}")
     st.session_state["_debug_terminal_spawned"] = True
 
 
 _init_debug_terminal()
 
 
-# ── Pipeline ─────────────────────────────────────────────────────────────────
 @st.cache_resource
-def get_pipeline():
-    """Khởi tạo và cache RAG Pipeline một lần duy nhất."""
+def get_pipeline() -> RAGPipeline:
+    """Initialize and cache the RAGPipeline instance."""
     p = RAGPipeline(config_path="config/config.yaml")
     p.initialize()
     return p
 
 
-# ── Giao diện chính ──────────────────────────────────────────────────────────
 st.title("🎓 Trợ Lý Hỏi Đáp Quy Chế Đào Tạo Đại Học")
 st.caption(
-    "Hệ thống RAG tiếng Việt hỗ trợ sinh viên tra cứu quy chế, học phí, học lại và tốt nghiệp (Hỗ trợ Streaming & Hội thoại đa lượt)")
+    "Hệ thống RAG tiếng Việt hỗ trợ sinh viên tra cứu quy chế, học phí, học lại và tốt nghiệp "
+    "(Hỗ trợ Streaming & Hội thoại đa lượt)"
+)
 
 with st.sidebar:
     st.header("⚙️ Cấu hình truy xuất")
@@ -64,21 +67,22 @@ with st.sidebar:
         format_func=lambda x: {
             "hybrid": "Hybrid Search (BM25 + Dense RRF)",
             "dense": "Dense Vector Search (Ngữ nghĩa)",
-            "bm25": "BM25 Baseline (Từ khóa)"
-        }[x]
+            "bm25": "BM25 Baseline (Từ khóa)",
+        }[x],
     )
     use_rerank = st.checkbox("Bật Reranker (Cross-Encoder)", value=True)
     use_stream = st.checkbox("Bật trả lời trực tiếp dạng Stream", value=True)
-    top_k = st.slider("Số lượng đoạn trích dẫn (Top-K):",
-                      min_value=1, max_value=8, value=4)
+    top_k = st.slider("Số lượng đoạn trích dẫn (Top-K):", min_value=1, max_value=8, value=4)
 
     st.divider()
     st.header("📁 Tài liệu trong hệ thống")
     cfg = load_config()
     raw_dir = cfg["paths"]["raw_dir"]
     if os.path.exists(raw_dir):
-        files = [f for f in os.listdir(
-            raw_dir) if f.endswith(('.pdf', '.docx', '.doc', '.txt'))]
+        files = [
+            f for f in os.listdir(raw_dir)
+            if f.endswith((".pdf", ".docx", ".doc", ".txt"))
+        ]
         for f in files:
             st.text(f"📄 {f}")
     else:
@@ -95,18 +99,21 @@ try:
         pipeline = get_pipeline()
 except Exception as e:
     st.error(
-        f"Lỗi khởi tạo Pipeline: {e}. Vui lòng kiểm tra xem bạn đã chạy 'python run_indexing.py' chưa.")
+        f"Lỗi khởi tạo Pipeline: {e}. Vui lòng kiểm tra xem bạn đã chạy 'python run_indexing.py' chưa."
+    )
     st.stop()
 
 if "messages" not in st.session_state:
     st.session_state.messages = [
-        {"role": "assistant", "content": "Xin chào! Bạn cần tra cứu thông tin gì về quy chế đào tạo, đăng ký học phần, tính điểm rèn luyện hay điều kiện miễn giảm học phí?"}
+        {
+            "role": "assistant",
+            "content": "Xin chào! Bạn cần tra cứu thông tin gì về quy chế đào tạo, đăng ký học phần, tính điểm rèn luyện hay điều kiện miễn giảm học phí?",
+        }
     ]
 
 
-# ── Hàm tiện ích ─────────────────────────────────────────────────────────────
 def _build_citation_map(sources: list) -> dict:
-    """Tạo dict ánh xạ số trích dẫn → chú giải chi tiết vị trí và nguồn tài liệu."""
+    """Build mapping from citation indices to localized references and document titles."""
     cmap = {}
     for s in sources:
         cid = s.get("citation_id")
@@ -132,16 +139,13 @@ def _build_citation_map(sources: list) -> dict:
         cmap[cid] = {
             "annotation": annotation,
             "short": f"[{cid}: {annotation}]",
-            "doc": doc
+            "doc": doc,
         }
     return cmap
 
 
 def render_answer_with_inline_citations(answer_text: str, sources: list) -> str:
-    """
-    Kèm chú giải vị trí và nguồn tài liệu ngay cuối các câu/mệnh đề trong nội dung trả lời.
-    Thay thế [n] thành chú giải: 📌 *[n: Điều/Khoản | Trang | Tài liệu]*
-    """
+    """Render inline citations by replacing numeric tokens [n] with contextual source citations."""
     if not sources:
         return answer_text
 
@@ -167,8 +171,8 @@ def render_answer_with_inline_citations(answer_text: str, sources: list) -> str:
     return annotated
 
 
-def display_sources(sources: list, expanded: bool = True):
-    """Hiển thị chi tiết căn cứ và đoạn văn bản nguyên văn RAG đã truy hồi."""
+def display_sources(sources: list, expanded: bool = True) -> None:
+    """Display expandable source cards containing full passage text and metadata."""
     if not sources:
         return
     with st.expander("📚 Xem nguồn trích dẫn & căn cứ pháp lý", expanded=expanded):
@@ -200,7 +204,6 @@ def display_sources(sources: list, expanded: bool = True):
             st.divider()
 
 
-# ── Hiển thị lịch sử chat ─────────────────────────────────────────────────────
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
@@ -208,7 +211,6 @@ for msg in st.session_state.messages:
             display_sources(msg["sources"], expanded=False)
 
 
-# ── Xử lý câu hỏi mới ───────────────────────────────────────────────────────
 if prompt := st.chat_input("Nhập câu hỏi của bạn (ví dụ: điểm chuẩn CNTT, điều kiện tốt nghiệp, miễn giảm học phí...):"):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
@@ -223,7 +225,7 @@ if prompt := st.chat_input("Nhập câu hỏi của bạn (ví dụ: điểm chu
                 method=retriever_mode,
                 top_k=top_k,
                 use_rerank=use_rerank,
-                chat_history=history
+                chat_history=history,
             )
             t_start = time.time()
             if is_refused:
@@ -245,7 +247,7 @@ if prompt := st.chat_input("Nhập câu hỏi của bạn (ví dụ: điểm chu
             st.session_state.messages.append({
                 "role": "assistant",
                 "content": annotated_answer,
-                "sources": sources
+                "sources": sources,
             })
         else:
             with st.spinner("Đang tra cứu quy chế và tổng hợp câu trả lời..."):
@@ -254,7 +256,7 @@ if prompt := st.chat_input("Nhập câu hỏi của bạn (ví dụ: điểm chu
                     method=retriever_mode,
                     top_k=top_k,
                     use_rerank=use_rerank,
-                    chat_history=history
+                    chat_history=history,
                 )
                 answer_text = res["answer"]
                 sources = res.get("sources", [])
@@ -275,5 +277,5 @@ if prompt := st.chat_input("Nhập câu hỏi của bạn (ví dụ: điểm chu
                 st.session_state.messages.append({
                     "role": "assistant",
                     "content": display_text,
-                    "sources": sources
+                    "sources": sources,
                 })

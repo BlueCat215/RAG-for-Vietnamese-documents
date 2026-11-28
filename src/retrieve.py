@@ -1,23 +1,16 @@
-"""
-Module truy xuất (Retrieval) cho tài liệu tiếng Việt.
-Hỗ trợ BM25 Baseline, Dense Retrieval (FAISS) và Hybrid Search (Weighted RRF).
-"""
+"""Information retrieval module supporting BM25 lexical search and Weighted RRF hybrid fusion."""
 
-import os
-from typing import List, Dict, Any, Tuple, Optional
-from rank_bm25 import BM25Okapi
+from typing import List, Dict, Any, Optional
 import numpy as np
+from rank_bm25 import BM25Okapi
 
 
-# ==============================================================================
-# Tokenizer cho BM25 tiếng Việt
-# ==============================================================================
 def tokenize_vietnamese(text: str, mode: str = "dual") -> List[str]:
     """
-    Bộ tách từ tiếng Việt tối ưu cho BM25:
-    - 'syllable': Tách theo âm tiết đơn lẻ.
-    - 'word': Tách từ ghép qua Pyvi / Underthesea.
-    - 'dual': Kết hợp âm tiết + từ ghép (tăng Precision mà vẫn bảo toàn Recall).
+    Tokenize Vietnamese text for BM25 lexical retrieval.
+    - 'syllable': Whitespace syllable splitting.
+    - 'word': Compound word segmentation via Pyvi or Underthesea.
+    - 'dual': Hybrid tokenization combining syllables and compound tokens.
     """
     text = text.lower().strip()
     syllable_tokens = [w.strip(".,;:?!\"'()[]{}«»/\\-") for w in text.split()]
@@ -30,15 +23,13 @@ def tokenize_vietnamese(text: str, mode: str = "dual") -> List[str]:
     try:
         from pyvi import ViTokenizer
         segmented = ViTokenizer.tokenize(text)
-        word_tokens = [w.strip(".,;:?!\"'()[]{}«»/\\-")
-                       for w in segmented.split()]
+        word_tokens = [w.strip(".,;:?!\"'()[]{}«»/\\-") for w in segmented.split()]
         word_tokens = [w for w in word_tokens if w]
     except ImportError:
         try:
             from underthesea import word_tokenize
             segmented = word_tokenize(text, format="text")
-            word_tokens = [w.strip(".,;:?!\"'()[]{}«»/\\-")
-                           for w in segmented.split()]
+            word_tokens = [w.strip(".,;:?!\"'()[]{}«»/\\-") for w in segmented.split()]
             word_tokens = [w for w in word_tokens if w]
         except ImportError:
             return syllable_tokens
@@ -53,21 +44,25 @@ def tokenize_vietnamese(text: str, mode: str = "dual") -> List[str]:
     return syllable_tokens
 
 
-# ==============================================================================
-# Lớp BM25 Retriever
-# ==============================================================================
 class BM25Retriever:
-    def __init__(self, chunks: List[Dict[str, Any]], k1: float = 1.5, b: float = 0.75, mode: str = "dual"):
+    """Okapi BM25 keyword-based lexical retriever."""
+
+    def __init__(
+        self,
+        chunks: List[Dict[str, Any]],
+        k1: float = 1.5,
+        b: float = 0.75,
+        mode: str = "dual",
+    ):
         self.chunks = chunks
         self.mode = mode
         self.corpus_tokens = [
-            tokenize_vietnamese(c["text"], mode=self.mode)
-            for c in chunks
+            tokenize_vietnamese(c["text"], mode=self.mode) for c in chunks
         ]
         self.bm25 = BM25Okapi(self.corpus_tokens, k1=k1, b=b)
 
     def search(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
-        """Truy xuất top-k chunk bằng BM25."""
+        """Retrieve top-K ranked chunks for a query using BM25."""
         query_tokens = tokenize_vietnamese(query, mode=self.mode)
         if not query_tokens:
             return []
@@ -87,19 +82,16 @@ class BM25Retriever:
         return results
 
 
-# ==============================================================================
-# Hợp nhất xếp hạng RRF (Reciprocal Rank Fusion)
-# ==============================================================================
 def reciprocal_rank_fusion(
     results_list: List[List[Dict[str, Any]]],
     weights: Optional[List[float]] = None,
     k: int = 20,
-    top_k: int = 5
+    top_k: int = 5,
 ) -> List[Dict[str, Any]]:
     """
-    Hợp nhất nhiều danh sách kết quả (BM25 + Dense) bằng Weighted RRF:
+    Fuse multiple ranked candidate lists using Weighted Reciprocal Rank Fusion (RRF):
         RRF_score(d) = sum(w_r * 1 / (k + rank_r(d)))
-    Bảo toàn dense_score để phục vụ Soft Re-ranking.
+    Preserves dense_score and bm25_score on merged records for downstream reranking.
     """
     if weights is None or len(weights) != len(results_list):
         weights = [1.0] * len(results_list)
@@ -123,12 +115,9 @@ def reciprocal_rank_fusion(
             elif "bm25_score" not in chunk_map[c_id] and "bm25_score" in item:
                 chunk_map[c_id]["bm25_score"] = float(item["bm25_score"])
 
-            rrf_scores[c_id] = rrf_scores.get(
-                c_id, 0.0) + (w / (k + (rank + 1)))
+            rrf_scores[c_id] = rrf_scores.get(c_id, 0.0) + (w / (k + (rank + 1)))
 
-    # Sắp xếp theo điểm RRF giảm dần
-    sorted_items = sorted(rrf_scores.items(),
-                          key=lambda x: x[1], reverse=True)[:top_k]
+    sorted_items = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)[:top_k]
 
     final_results = []
     for rank, (c_id, score) in enumerate(sorted_items):

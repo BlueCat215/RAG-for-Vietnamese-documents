@@ -1,11 +1,11 @@
-"""Module sinh câu trả lời (Generation) cho hệ thống RAG tiếng Việt (NLP-21) đã nâng cấp Stream và Multi-turn Query Rewriting."""
+"""LLM answer generation module supporting streaming, citation extraction, and multi-turn query rewriting."""
 
 import re
 import os
 import gc
 from threading import Thread
-import torch
 from typing import List, Dict, Any, Tuple, Optional, Generator
+import torch
 from transformers import AutoTokenizer, AutoModelForCausalLM, TextIteratorStreamer
 from src import logger as rag_logger
 
@@ -26,11 +26,9 @@ CÁC QUY TẮC SUY LUẬN VÀ TRẢ LỜI:
 
 
 def clean_llm_response(raw_text: str) -> str:
-    """Làm sạch phản hồi LLM: xóa thẻ meta tự sinh, câu từ chối thừa và dòng bị cụt."""
-    raw_text = re.sub(r"\[Mã nguồn trích dẫn:[\s\S]*?\]",
-                      "", raw_text, flags=re.IGNORECASE)
-    raw_text = re.sub(r"\[Tài liệu tham khảo:?[\s\S]*?\]",
-                      "", raw_text, flags=re.IGNORECASE)
+    """Clean model generation output by stripping auto-generated meta tags, redundant refusals, and truncated lines."""
+    raw_text = re.sub(r"\[Mã nguồn trích dẫn:[\s\S]*?\]", "", raw_text, flags=re.IGNORECASE)
+    raw_text = re.sub(r"\[Tài liệu tham khảo:?[\s\S]*?\]", "", raw_text, flags=re.IGNORECASE)
 
     lines = raw_text.split("\n")
     cleaned_lines = []
@@ -50,8 +48,8 @@ def clean_llm_response(raw_text: str) -> str:
         cleaned_lines.append(line)
 
     result = "\n".join(cleaned_lines).strip()
+    res_lines = [line for line in result.split("\n") if line.strip()]
 
-    res_lines = [l for l in result.split("\n") if l.strip()]
     if len(result) > 120 and len(res_lines) >= 2:
         if refusal_canonical in res_lines[-1].lower():
             res_lines.pop()
@@ -59,7 +57,9 @@ def clean_llm_response(raw_text: str) -> str:
 
     if res_lines:
         last = res_lines[-1].strip()
-        if (last.startswith(("-", "*", "•")) or last.endswith((": ", ":", "và", "hoặc", "nếu"))) and not last.endswith((".", "!", "?", ";", "...")):
+        trailing_indicators = (": ", ":", "và", "hoặc", "nếu")
+        terminal_punctuations = (".", "!", "?", ";", "...")
+        if (last.startswith(("-", "*", "•")) or last.endswith(trailing_indicators)) and not last.endswith(terminal_punctuations):
             if len(last.split()) <= 4:
                 res_lines.pop()
                 if res_lines and res_lines[-1].strip().endswith(":"):
@@ -70,6 +70,8 @@ def clean_llm_response(raw_text: str) -> str:
 
 
 class VietnameseLLMGenerator:
+    """Handles prompt construction, inference, citation verification, and text streaming."""
+
     def __init__(
         self,
         model_name: str = "Qwen/Qwen2.5-3B-Instruct",
@@ -83,23 +85,22 @@ class VietnameseLLMGenerator:
         self.device = device if torch.cuda.is_available() and device == "cuda" else "cpu"
         self.max_new_tokens = max_new_tokens
         self.temperature = max(0.01, float(temperature))
-
         self.tokenizer = None
         self.model = None
 
-    def load_model(self):
-        """Nạp model và tokenizer (BitsAndBytes 4-bit NF4 nếu khả dụng)."""
+    def load_model(self) -> None:
+        """Load tokenizer and causal language model into memory with optional 4-bit quantization."""
         if self.model is not None and self.tokenizer is not None:
             return
 
-        print(f"[*] Đang tải Tokenizer từ: {self.model_name}...")
+        print(f"[*] Loading tokenizer from: {self.model_name}...")
         self.tokenizer = AutoTokenizer.from_pretrained(
             self.model_name,
             trust_remote_code=True,
-            use_fast=True
+            use_fast=True,
         )
 
-        print(f"[*] Đang tải mô hình LLM: {self.model_name} (chế độ: {self.quantization})...")
+        print(f"[*] Loading LLM: {self.model_name} (quantization: {self.quantization})...")
         if self.quantization == "4bit" and torch.cuda.is_available():
             try:
                 from transformers import BitsAndBytesConfig
@@ -107,22 +108,22 @@ class VietnameseLLMGenerator:
                     load_in_4bit=True,
                     bnb_4bit_quant_type="nf4",
                     bnb_4bit_compute_dtype=torch.float16,
-                    bnb_4bit_use_double_quant=True
+                    bnb_4bit_use_double_quant=True,
                 )
                 self.model = AutoModelForCausalLM.from_pretrained(
                     self.model_name,
                     quantization_config=bnb_config,
                     device_map="auto",
-                    trust_remote_code=True
+                    trust_remote_code=True,
                 )
-                print("[+] Nạp thành công LLM 4-bit vào GPU VRAM!")
+                print("[+] Successfully loaded 4-bit LLM into GPU memory.")
             except Exception as e:
-                print(f"[!] Cảnh báo không thể nạp 4-bit ({e}), chuyển sang fp16...")
+                print(f"[!] Warning: Failed to load 4-bit ({e}), falling back to fp16...")
                 self.model = AutoModelForCausalLM.from_pretrained(
                     self.model_name,
                     torch_dtype=torch.float16,
                     device_map="auto",
-                    trust_remote_code=True
+                    trust_remote_code=True,
                 )
         else:
             dtype = torch.float16 if self.device == "cuda" else torch.float32
@@ -130,16 +131,13 @@ class VietnameseLLMGenerator:
                 self.model_name,
                 torch_dtype=dtype,
                 device_map=self.device,
-                trust_remote_code=True
+                trust_remote_code=True,
             )
 
         self.model.eval()
 
     def rewrite_query(self, query: str, chat_history: Optional[List[Dict[str, str]]] = None) -> str:
-        """
-        Tái cấu trúc câu hỏi dựa trên lịch sử hội thoại (Coreference Resolution / Multi-turn RAG).
-        Chuyển các đại từ phụ thuộc ('nó', 'điều đó', 'kỳ sau', 'thế còn...') thành câu hỏi độc lập.
-        """
+        """Resolve pronouns and coreferences using recent dialogue context for multi-turn retrieval."""
         if not chat_history or len(chat_history) < 2:
             return query
 
@@ -171,7 +169,7 @@ Nhiệm vụ: Hãy viết lại câu hỏi mới thành một câu hỏi độc 
                 max_new_tokens=80,
                 temperature=0.1,
                 do_sample=False,
-                pad_token_id=self.tokenizer.eos_token_id
+                pad_token_id=self.tokenizer.eos_token_id,
             )
         rewritten = self.tokenizer.decode(out[0][inputs.input_ids.shape[1]:], skip_special_tokens=True).strip()
         rewritten = re.sub(r"^(câu hỏi(?: đã)? viết lại|câu hỏi độc lập|câu hỏi)\s*:\s*", "", rewritten, flags=re.IGNORECASE).strip()
@@ -182,9 +180,9 @@ Nhiệm vụ: Hãy viết lại câu hỏi mới thành một câu hỏi độc 
         self,
         query: str,
         context_chunks: List[Dict[str, Any]],
-        system_prompt: str = DEFAULT_SYSTEM_PROMPT
+        system_prompt: str = DEFAULT_SYSTEM_PROMPT,
     ) -> str:
-        """Định dạng context thành danh sách đoạn văn kèm mã trích dẫn [1], [2]..."""
+        """Format candidate context passages with citation indices [1], [2], ... and build chat prompt."""
         formatted_contexts = []
         for idx, chunk in enumerate(context_chunks):
             doc_id = chunk.get("doc_id", "Tài liệu")
@@ -217,18 +215,15 @@ Câu hỏi: {query}"""
         ]
 
         if hasattr(self.tokenizer, "apply_chat_template"):
-            prompt = self.tokenizer.apply_chat_template(
+            return self.tokenizer.apply_chat_template(
                 messages,
                 tokenize=False,
-                add_generation_prompt=True
+                add_generation_prompt=True,
             )
-        else:
-            prompt = f"<|im_start|>system\n{system_prompt}<|im_end|>\n<|im_start|>user\n{user_message}<|im_end|>\n<|im_start|>assistant\n"
-
-        return prompt
+        return f"<|im_start|>system\n{system_prompt}<|im_end|>\n<|im_start|>user\n{user_message}<|im_end|>\n<|im_start|>assistant\n"
 
     def parse_citations(self, answer_text: str, num_contexts: int) -> Tuple[List[int], List[int]]:
-        """Bóc tách các mã trích dẫn dạng [n] trong câu trả lời."""
+        """Extract [n] citation tags and separate valid indices from out-of-range hallucinations."""
         matches = re.findall(r"\[(\d+)\]", answer_text)
         valid = set()
         hallucinated = set()
@@ -246,9 +241,9 @@ Câu hỏi: {query}"""
         self,
         query: str,
         context_chunks: List[Dict[str, Any]],
-        max_context_length: int = 2500
+        max_context_length: int = 2500,
     ) -> Dict[str, Any]:
-        """Sinh câu trả lời từ query và danh sách context_chunks."""
+        """Generate response given query and retrieved context passages."""
         self.load_model()
 
         if not context_chunks:
@@ -257,7 +252,7 @@ Câu hỏi: {query}"""
                 "refused": True,
                 "citations": [],
                 "hallucinated_citations": [],
-                "prompt": ""
+                "prompt": "",
             }
 
         prompt = self.build_prompt(query, context_chunks)
@@ -280,44 +275,39 @@ Câu hỏi: {query}"""
                 do_sample=self.temperature > 0.05,
                 top_p=0.9,
                 repetition_penalty=1.1,
-                pad_token_id=self.tokenizer.eos_token_id
+                pad_token_id=self.tokenizer.eos_token_id,
             )
 
         generated_tokens = output_tokens[0][input_ids.shape[1]:]
-        raw_answer = self.tokenizer.decode(
-            generated_tokens, skip_special_tokens=True).strip()
-
+        raw_answer = self.tokenizer.decode(generated_tokens, skip_special_tokens=True).strip()
         final_answer = clean_llm_response(raw_answer)
 
         refusal_phrases = [
             "không tìm thấy thông tin",
             "không có thông tin",
             "tài liệu không đề cập",
-            "tài liệu không cung cấp"
+            "tài liệu không cung cấp",
         ]
-        is_refused = any(p in final_answer.lower()
-                         for p in refusal_phrases) and len(final_answer) < 150
+        is_refused = any(p in final_answer.lower() for p in refusal_phrases) and len(final_answer) < 150
 
-        valid_cites, fake_cites = self.parse_citations(
-            final_answer, len(context_chunks))
-        rag_logger.log_llm_output(
-            raw_answer, final_answer, valid_cites, fake_cites)
+        valid_cites, fake_cites = self.parse_citations(final_answer, len(context_chunks))
+        rag_logger.log_llm_output(raw_answer, final_answer, valid_cites, fake_cites)
 
         return {
             "answer": final_answer,
             "refused": is_refused,
             "citations": valid_cites,
             "hallucinated_citations": fake_cites,
-            "prompt": prompt
+            "prompt": prompt,
         }
 
     def generate_stream(
         self,
         query: str,
         context_chunks: List[Dict[str, Any]],
-        max_context_length: int = 2500
+        max_context_length: int = 2500,
     ) -> Generator[str, None, None]:
-        """Sinh câu trả lời dạng Streaming (Token-by-Token) cho giao diện người dùng thời gian thực."""
+        """Stream generated response token-by-token for interactive UI integration."""
         self.load_model()
 
         if not context_chunks:
@@ -344,7 +334,7 @@ Câu hỏi: {query}"""
             top_p=0.9,
             repetition_penalty=1.1,
             pad_token_id=self.tokenizer.eos_token_id,
-            streamer=streamer
+            streamer=streamer,
         )
 
         thread = Thread(target=self.model.generate, kwargs=gen_kwargs)
@@ -356,7 +346,7 @@ Câu hỏi: {query}"""
         thread.join()
 
     def generate_without_retrieval(self, query: str) -> Dict[str, Any]:
-        """Sinh câu trả lời trực tiếp từ LLM không có RAG (Baseline B0: No Retrieval)."""
+        """Generate response directly from LLM parametric memory without retrieved documents (Baseline B0)."""
         self.load_model()
         messages = [
             {
@@ -367,11 +357,7 @@ Câu hỏi: {query}"""
         ]
 
         if hasattr(self.tokenizer, "apply_chat_template"):
-            prompt = self.tokenizer.apply_chat_template(
-                messages,
-                tokenize=False,
-                add_generation_prompt=True
-            )
+            prompt = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         else:
             prompt = f"HỎI: {query}\n\nTRẢ LỜI:"
 
@@ -388,33 +374,31 @@ Câu hỏi: {query}"""
                 do_sample=self.temperature > 0.05,
                 top_p=0.9,
                 repetition_penalty=1.1,
-                pad_token_id=self.tokenizer.eos_token_id
+                pad_token_id=self.tokenizer.eos_token_id,
             )
 
         generated_tokens = output_tokens[0][input_ids.shape[1]:]
-        raw_answer = self.tokenizer.decode(
-            generated_tokens, skip_special_tokens=True).strip()
+        raw_answer = self.tokenizer.decode(generated_tokens, skip_special_tokens=True).strip()
         final_answer = clean_llm_response(raw_answer)
 
         refusal_phrases = [
             "không tìm thấy thông tin",
             "không có thông tin",
             "tôi không biết",
-            "không thể trả lời"
+            "không thể trả lời",
         ]
-        is_refused = any(p in final_answer.lower()
-                         for p in refusal_phrases) and len(final_answer) < 150
+        is_refused = any(p in final_answer.lower() for p in refusal_phrases) and len(final_answer) < 150
 
         return {
             "answer": final_answer,
             "refused": is_refused,
             "citations": [],
             "hallucinated_citations": [],
-            "prompt": prompt
+            "prompt": prompt,
         }
 
-    def unload(self):
-        """Giải phóng hoàn toàn LLM khỏi bộ nhớ khi không dùng đến."""
+    def unload(self) -> None:
+        """Release LLM model and tokenizer completely from memory."""
         del self.model
         del self.tokenizer
         self.model = None

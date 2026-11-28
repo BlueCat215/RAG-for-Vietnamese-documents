@@ -1,18 +1,11 @@
 """
-Package Chunking cho tài liệu pháp quy tiếng Việt (NLP-21).
+Document chunking package for Vietnamese legal and regulatory texts.
 
-Cung cấp đầy đủ các chiến lược cắt đoạn:
-- chunk_structural: Cắt theo Chương / Điều / Khoản (S3 - chiến lược chính)
-- chunk_fixed_size: Cắt cố định theo số từ (S1 - baseline)
-- chunk_recursive: Cắt đệ quy theo dấu phân cách (S2)
-- save_chunks_to_jsonl: Lưu danh sách chunk ra file JSONL an toàn
-
-src/chunking/
-├── __init__.py       # Package entry-point: xuất các hàm gọi chung (chunk_structural, chunk_fixed_size, v.v.)
-├── utils.py          # Các hàm tiện ích: NFC, sửa font Đ/Ð, bisect trang, clean header/footer
-├── fixed.py          # Chiến lược S1: Cắt cố định theo số từ (Fixed Token Baseline)
-├── recursive.py      # Chiến lược S2: Cắt đệ quy theo đoạn / câu
-└── structural.py     # Chiến lược S3: Cắt cấu trúc Chương / Điều / Khoản (Cốt lõi)
+Exposes:
+- chunk_structural: Hierarchical structural chunking (S3 - primary strategy)
+- chunk_fixed_size: Fixed token sliding window chunking (S1 - baseline)
+- chunk_recursive: Recursive delimiter-based chunking (S2)
+- save_chunks_to_jsonl: Utility to serialize chunk collections to JSONL
 """
 
 import os
@@ -31,7 +24,7 @@ from src.chunking.utils import (
 
 
 def save_chunks_to_jsonl(chunks: List[Dict[str, Any]], output_path: str) -> None:
-    """Lưu chunks ra JSONL an toàn, tự tạo thư mục cha nếu chưa có."""
+    """Serialize chunk records to a JSONL file, creating parent directories if needed."""
     parent_dir = os.path.dirname(output_path)
     if parent_dir:
         os.makedirs(parent_dir, exist_ok=True)

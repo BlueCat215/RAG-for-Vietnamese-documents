@@ -1,13 +1,19 @@
+"""Document text extraction utilities supporting PDF, DOCX, DOC, and TXT formats."""
+
 import os
 import subprocess
-import fitz  # PyMuPDF
-import docx
 from typing import List, Dict, Any
+import docx
 from src.clean import clean_vietnamese_text
+
+try:
+    import pymupdf as fitz
+except ImportError:
+    import fitz
 
 
 def _table_to_markdown(table: docx.table.Table) -> str:
-    """Chuyển đổi bảng docx thành định dạng Markdown Table để bảo toàn cấu trúc dòng/cột."""
+    """Convert a docx table into a Markdown table preserving row/column layout."""
     if not table.rows:
         return ""
 
@@ -39,9 +45,8 @@ def _table_to_markdown(table: docx.table.Table) -> str:
 
 def extract_from_pdf(file_path: str) -> List[Dict[str, Any]]:
     """
-    Trích xuất văn bản từ tệp PDF theo từng trang.
-    Ưu tiên sử dụng pymupdf4llm để bóc tách cấu trúc bảng biểu và Markdown chất lượng cao.
-    Nếu thất bại, tự động fallback về PyMuPDF chuẩn.
+    Extract text per page from a PDF file.
+    Prefers pymupdf4llm for markdown and table extraction, falling back to standard PyMuPDF.
     """
     doc_id = os.path.basename(file_path)
     pages_data = []
@@ -61,8 +66,7 @@ def extract_from_pdf(file_path: str) -> List[Dict[str, Any]]:
                 "char_count": len(cleaned_text),
                 "needs_ocr": is_empty_or_scan
             })
-    except Exception as e:
-        # Fallback về trích xuất text thuần bằng fitz
+    except Exception:
         doc = fitz.open(file_path)
         for page_idx in range(len(doc)):
             page = doc[page_idx]
@@ -83,10 +87,7 @@ def extract_from_pdf(file_path: str) -> List[Dict[str, Any]]:
 
 
 def extract_from_docx(file_path: str) -> List[Dict[str, Any]]:
-    """
-    Trích xuất từ DOCX bảo toàn thứ tự tự nhiên của cả đoạn văn (Paragraph)
-    và bảng biểu (Table) dưới định dạng Markdown.
-    """
+    """Extract text from DOCX while preserving sequential order of paragraphs and tables."""
     doc_id = os.path.basename(file_path)
     doc = docx.Document(file_path)
 
@@ -117,8 +118,8 @@ def extract_from_docx(file_path: str) -> List[Dict[str, Any]]:
 
 def extract_from_doc(file_path: str) -> List[Dict[str, Any]]:
     """
-    Trích xuất từ tệp .doc nhị phân cổ điển (OLE CFBF).
-    Tự động chuyển đổi sang .docx qua PowerShell Word COM trên Windows nếu chưa có file .docx.
+    Extract text from legacy binary .doc file (OLE CFBF).
+    Automatically converts to .docx via PowerShell Word COM on Windows if necessary.
     """
     doc_id = os.path.basename(file_path)
     docx_path = file_path + "x"
@@ -146,19 +147,18 @@ def extract_from_doc(file_path: str) -> List[Dict[str, Any]]:
                 timeout=30
             )
         except Exception as e:
-            raise RuntimeError(f"Lỗi khi chuyển đổi file .doc sang .docx ({file_path}): {e}")
+            raise RuntimeError(f"Failed to convert .doc to .docx ({file_path}): {e}")
 
     if os.path.exists(docx_path):
         res = extract_from_docx(docx_path)
         for r in res:
             r["doc_id"] = doc_id
         return res
-    else:
-        raise FileNotFoundError(f"Không tìm thấy file chuyển đổi .docx tương ứng cho {file_path}")
+    raise FileNotFoundError(f"Converted .docx file not found for: {file_path}")
 
 
 def extract_from_txt(file_path: str) -> List[Dict[str, Any]]:
-    """Trích xuất từ file TXT hỗ trợ mã hóa UTF-8."""
+    """Extract text from a plain TXT file with UTF-8 encoding support."""
     doc_id = os.path.basename(file_path)
     try:
         with open(file_path, "r", encoding="utf-8") as f:
@@ -179,22 +179,17 @@ def extract_from_txt(file_path: str) -> List[Dict[str, Any]]:
 
 
 def extract_document(file_path: str) -> List[Dict[str, Any]]:
-    """
-    Hàm entry point tự động nhận diện đuôi file để gọi hàm trích xuất tương ứng.
-    Hỗ trợ .pdf, .docx, .doc, .txt.
-    """
+    """Route document extraction by file extension (.pdf, .docx, .doc, .txt)."""
     if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Không tìm thấy file: {file_path}")
+        raise FileNotFoundError(f"File not found: {file_path}")
 
     ext = os.path.splitext(file_path)[1].lower()
     if ext == ".pdf":
         return extract_from_pdf(file_path)
-    elif ext == ".docx":
+    if ext == ".docx":
         return extract_from_docx(file_path)
-    elif ext == ".doc":
+    if ext == ".doc":
         return extract_from_doc(file_path)
-    elif ext == ".txt":
+    if ext == ".txt":
         return extract_from_txt(file_path)
-    else:
-        raise ValueError(
-            f"Định dạng {ext} chưa được hỗ trợ. Chỉ hỗ trợ .pdf, .docx, .doc, .txt")
+    raise ValueError(f"Unsupported file extension '{ext}'. Supported formats: .pdf, .docx, .doc, .txt")

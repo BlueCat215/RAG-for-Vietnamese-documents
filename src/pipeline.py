@@ -1,4 +1,4 @@
-"""Pipeline RAG End-to-End cho tài liệu tiếng Việt (NLP-21) đã nâng cấp Multi-turn, Stream và Refusal Gate chuẩn hóa."""
+"""End-to-end RAG pipeline coordinating retrieval, reranking, refusal gating, and generation."""
 
 import time
 from typing import List, Dict, Any, Optional, Tuple, Generator
@@ -13,6 +13,8 @@ from src import logger as rag_logger
 
 
 class RAGPipeline:
+    """Orchestrates hybrid retrieval, Cross-Encoder reranking, confidence gating, and LLM answer generation."""
+
     def __init__(self, config_path: str = "config/config.yaml"):
         self.config = load_config(config_path)
         self.paths = self.config["paths"]
@@ -21,7 +23,9 @@ class RAGPipeline:
 
         emb_cfg = self.models_cfg["embedding"]
         self.vector_index = VectorIndex(
-            model_name=emb_cfg["name"], device=emb_cfg.get("device", "cuda"))
+            model_name=emb_cfg["name"],
+            device=emb_cfg.get("device", "cuda"),
+        )
         self.query_encoder = None
         self.emb_model_name = emb_cfg["name"]
         self.bm25_retriever = None
@@ -29,7 +33,7 @@ class RAGPipeline:
         rerank_cfg = self.models_cfg["reranker"]
         self.reranker = VietnameseReranker(
             model_name=rerank_cfg["name"],
-            device=rerank_cfg.get("device", "cpu")
+            device=rerank_cfg.get("device", "cpu"),
         )
         self.top_n_rerank = rerank_cfg.get("top_n_to_rerank", 10)
         self.top_k_final = rerank_cfg.get("top_k_final", 5)
@@ -40,54 +44,50 @@ class RAGPipeline:
             quantization=llm_cfg.get("quantization", "4bit"),
             device=llm_cfg.get("device", "cuda"),
             max_new_tokens=llm_cfg.get("max_new_tokens", 600),
-            temperature=llm_cfg.get("temperature", 0.1)
+            temperature=llm_cfg.get("temperature", 0.1),
         )
 
-        self.refusal_threshold = float(
-            self.retrieval_cfg.get("refusal_threshold", 0.05))
+        self.refusal_threshold = float(self.retrieval_cfg.get("refusal_threshold", 0.05))
         self.is_ready = False
 
-    def initialize(self, index_dir: Optional[str] = None, preload_llm: bool = True):
-        """Nạp chỉ mục và chuẩn bị pipeline sẵn sàng cho truy vấn."""
+    def initialize(self, index_dir: Optional[str] = None, preload_llm: bool = True) -> None:
+        """Load vector index, query encoder, BM25 corpus, and optionally preload LLM weights."""
         idx_dir = index_dir or self.paths["index_dir"]
-        print(f"[*] Đang nạp chỉ mục từ: {idx_dir}...")
+        print(f"[*] Loading index from: {idx_dir}...")
         self.vector_index.load(idx_dir)
 
-        print(f"[*] Nạp Query Encoder ({self.emb_model_name}) trên CPU (max_seq_len=512)...")
-        self.query_encoder = SentenceTransformer(
-            self.emb_model_name, device="cpu")
+        print(f"[*] Loading query encoder ({self.emb_model_name}) on CPU (max_seq_len=512)...")
+        self.query_encoder = SentenceTransformer(self.emb_model_name, device="cpu")
         self.query_encoder.max_seq_length = 512
 
         bm25_cfg = self.retrieval_cfg.get("bm25", {})
         bm25_mode = bm25_cfg.get("mode", "dual")
-        print(
-            f"[*] Khởi tạo BM25 (chế độ: {bm25_mode}) trên {len(self.vector_index.chunks)} chunks...")
+        print(f"[*] Initializing BM25 (mode: {bm25_mode}) on {len(self.vector_index.chunks)} chunks...")
         self.bm25_retriever = BM25Retriever(
             self.vector_index.chunks,
             k1=bm25_cfg.get("k1", 1.5),
             b=bm25_cfg.get("b", 0.75),
-            mode=bm25_mode
+            mode=bm25_mode,
         )
 
         if preload_llm:
-            print(
-                f"[*] Đang nạp trước LLM Generator vào thiết bị: {self.generator.device}...")
+            print(f"[*] Preloading LLM generator on device: {self.generator.device}...")
             self.generator.load_model()
-            print("[+] LLM đã nạp sẵn trong VRAM GPU!")
+            print("[+] LLM generator successfully loaded.")
 
         self.is_ready = True
-        print("[+] Pipeline RAG đã sẵn sàng phục vụ 100%!")
+        print("[+] RAG pipeline is fully initialized.")
 
     def retrieve(
         self,
         query: str,
         method: str = "hybrid",
         top_k: int = 5,
-        use_rerank: bool = True
+        use_rerank: bool = True,
     ) -> Tuple[List[Dict[str, Any]], Dict[str, float]]:
-        """Truy xuất các đoạn văn liên quan nhất. method: 'bm25' | 'dense' | 'hybrid'."""
+        """Retrieve relevant context chunks using 'bm25', 'dense', or 'hybrid' strategy."""
         if not self.is_ready:
-            raise RuntimeError("Pipeline chưa được initialize()!")
+            raise RuntimeError("Pipeline is not initialized. Call initialize() first.")
 
         timings = {}
         t0 = time.time()
@@ -98,28 +98,31 @@ class RAGPipeline:
             rag_logger.log_bm25_results(candidates)
         elif method == "dense":
             candidates = self.vector_index.search(
-                query, self.query_encoder, top_k=n_candidates)
+                query, self.query_encoder, top_k=n_candidates
+            )
             rag_logger.log_dense_results(candidates)
         elif method == "hybrid":
             rrf_cfg = self.retrieval_cfg.get("rrf", {})
-            bm25_top_n = min(n_candidates, rrf_cfg.get(
-                "bm25_top_candidates", 10))
+            bm25_top_n = min(n_candidates, rrf_cfg.get("bm25_top_candidates", 10))
             bm25_results = self.bm25_retriever.search(query, top_k=bm25_top_n)
             rag_logger.log_bm25_results(bm25_results)
+
             dense_results = self.vector_index.search(
-                query, self.query_encoder, top_k=n_candidates)
+                query, self.query_encoder, top_k=n_candidates
+            )
             rag_logger.log_dense_results(dense_results)
+
             w_dense = rrf_cfg.get("weight_dense", 0.7)
             w_bm25 = rrf_cfg.get("weight_bm25", 0.3)
             candidates = reciprocal_rank_fusion(
                 [bm25_results, dense_results],
                 weights=[w_bm25, w_dense],
                 k=rrf_cfg.get("k", 20),
-                top_k=n_candidates
+                top_k=n_candidates,
             )
             rag_logger.log_hybrid_results(candidates)
         else:
-            raise ValueError(f"Phương thức không hợp lệ: {method}")
+            raise ValueError(f"Invalid retrieval method: {method}")
 
         timings["retrieve_ms"] = (time.time() - t0) * 1000
 
@@ -135,7 +138,7 @@ class RAGPipeline:
         return final_chunks, timings
 
     def get_max_confidence_score(self, contexts: List[Dict[str, Any]]) -> float:
-        """Trích xuất điểm số tin cậy cao nhất đã chuẩn hóa [0, 1] phục vụ Refusal Gate."""
+        """Extract highest calibrated confidence score [0, 1] for refusal gating."""
         if not contexts:
             return 0.0
         c0 = contexts[0]
@@ -151,12 +154,9 @@ class RAGPipeline:
         method: str = "hybrid",
         top_k: int = 5,
         use_rerank: bool = True,
-        chat_history: Optional[List[Dict[str, str]]] = None
+        chat_history: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
-        """
-        Hàm xử lý truy vấn hỏi đáp hoàn chỉnh từ đầu đến cuối (End-to-End).
-        Hỗ trợ lịch sử hội thoại nhiều lượt (Multi-turn QA).
-        """
+        """Process full QA query flow end-to-end with optional multi-turn conversation support."""
         rag_logger.log_query_start(question, method, top_k, use_rerank)
         question = question.strip()
         if not question:
@@ -165,17 +165,15 @@ class RAGPipeline:
                 "answer": "Vui lòng nhập câu hỏi hợp lệ.",
                 "refused": True,
                 "sources": [],
-                "latency_ms": {}
+                "latency_ms": {},
             }
 
-        # Multi-turn Query Rewriting: Tái cấu trúc câu hỏi nếu có ngữ cảnh trước đó
         search_query = question
         if chat_history and len(chat_history) >= 2:
             search_query = self.generator.rewrite_query(question, chat_history)
             if search_query != question:
-                print(f"[*] Query Rewrite: '{question}' -> '{search_query}'")
+                print(f"[*] Query rewritten: '{question}' -> '{search_query}'")
 
-        # Baseline B0: Không truy hồi (No Retrieval)
         if method == "no_retrieval":
             t0 = time.time()
             gen_res = self.generator.generate_without_retrieval(search_query)
@@ -191,15 +189,13 @@ class RAGPipeline:
                     "retrieve_ms": 0.0,
                     "rerank_ms": 0.0,
                     "generate_ms": gen_ms,
-                    "total_ms": gen_ms
-                }
+                    "total_ms": gen_ms,
+                },
             }
 
-        # Bước 1: Truy xuất và xếp hạng
         contexts, timings = self.retrieve(
-            search_query, method=method, top_k=top_k, use_rerank=use_rerank)
-
-        # Bước 2: Kiểm tra ngưỡng từ chối Lớp 1 (Refusal Gate)
+            search_query, method=method, top_k=top_k, use_rerank=use_rerank
+        )
         max_score = self.get_max_confidence_score(contexts)
 
         is_below_threshold = not contexts or max_score < self.refusal_threshold
@@ -211,13 +207,19 @@ class RAGPipeline:
                 "search_query": search_query,
                 "answer": "Tôi không tìm thấy thông tin này trong tài liệu được cung cấp.",
                 "refused": True,
-                "refusal_reason": f"Điểm tương đồng cao nhất ({max_score:.3f}) dưới ngưỡng từ chối ({self.refusal_threshold}).",
+                "refusal_reason": (
+                    f"Highest similarity score ({max_score:.3f}) is below refusal threshold "
+                    f"({self.refusal_threshold})."
+                ),
                 "sources": [],
                 "contexts": contexts,
-                "latency_ms": {**timings, "generate_ms": 0.0, "total_ms": sum(timings.values())}
+                "latency_ms": {
+                    **timings,
+                    "generate_ms": 0.0,
+                    "total_ms": sum(timings.values()),
+                },
             }
 
-        # Bước 3: Gọi LLM sinh câu trả lời
         t2 = time.time()
         gen_res = self.generator.generate(search_query, contexts)
         timings["generate_ms"] = (time.time() - t2) * 1000
@@ -240,7 +242,7 @@ class RAGPipeline:
                         "clause": c.get("clause"),
                         "score": c.get("rerank_score", c.get("score")),
                         "text": c.get("text", ""),
-                        "snippet": c.get("text", "")[:250] + "..."
+                        "snippet": c.get("text", "")[:250] + "...",
                     })
         else:
             for idx, c in enumerate(contexts, 1):
@@ -253,7 +255,7 @@ class RAGPipeline:
                     "clause": c.get("clause"),
                     "score": c.get("rerank_score", c.get("score")),
                     "text": c.get("text", ""),
-                    "snippet": c.get("text", "")[:250] + "..."
+                    "snippet": c.get("text", "")[:250] + "...",
                 })
 
         return {
@@ -265,7 +267,7 @@ class RAGPipeline:
             "contexts": contexts,
             "citations_valid": gen_res["citations"],
             "citations_hallucinated": gen_res["hallucinated_citations"],
-            "latency_ms": timings
+            "latency_ms": timings,
         }
 
     def query_stream(
@@ -274,24 +276,23 @@ class RAGPipeline:
         method: str = "hybrid",
         top_k: int = 5,
         use_rerank: bool = True,
-        chat_history: Optional[List[Dict[str, str]]] = None
+        chat_history: Optional[List[Dict[str, str]]] = None,
     ) -> Tuple[Generator[str, None, None], List[Dict[str, Any]], Dict[str, float], bool]:
-        """
-        Phiên bản stream của pipeline phục vụ giao diện Streamlit:
-        Trả về (token_generator, sources, timings, is_refused).
-        """
+        """Streaming query interface yielding tokens in real time."""
         question = question.strip()
         search_query = question
         if chat_history and len(chat_history) >= 2:
             search_query = self.generator.rewrite_query(question, chat_history)
 
         contexts, timings = self.retrieve(
-            search_query, method=method, top_k=top_k, use_rerank=use_rerank)
+            search_query, method=method, top_k=top_k, use_rerank=use_rerank
+        )
         max_score = self.get_max_confidence_score(contexts)
 
         if not contexts or max_score < self.refusal_threshold:
             def refused_gen():
                 yield "Tôi không tìm thấy thông tin này trong tài liệu được cung cấp."
+
             return refused_gen(), [], timings, True
 
         sources = []
@@ -305,7 +306,7 @@ class RAGPipeline:
                 "clause": c.get("clause"),
                 "score": c.get("rerank_score", c.get("score")),
                 "text": c.get("text", ""),
-                "snippet": c.get("text", "")[:250] + "..."
+                "snippet": c.get("text", "")[:250] + "...",
             })
 
         gen = self.generator.generate_stream(search_query, contexts)

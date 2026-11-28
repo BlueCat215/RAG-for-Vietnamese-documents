@@ -1,6 +1,4 @@
-"""
-Chiến lược 1 (S1): Cắt cố định theo số từ (Fixed Token Baseline).
-"""
+"""Fixed-size word sliding window chunking strategy (Baseline S1)."""
 
 import re
 from typing import List, Dict, Any
@@ -8,9 +6,11 @@ from src.chunking.utils import group_by_doc, build_doc_text, get_page_number, ma
 
 
 def chunk_fixed_size(
-    pages_data: List[Dict[str, Any]], chunk_size: int = 300, overlap: int = 50
+    pages_data: List[Dict[str, Any]],
+    chunk_size: int = 300,
+    overlap: int = 50,
 ) -> List[Dict[str, Any]]:
-    """Cắt cố định theo số từ trên chuỗi liên tục của tài liệu."""
+    """Chunk document text into fixed-size word windows with specified token overlap."""
     all_chunks: List[Dict[str, Any]] = []
     for doc_id, doc_pages in group_by_doc(pages_data).items():
         full_text, page_starts, pages = build_doc_text(doc_pages)
@@ -27,7 +27,7 @@ def chunk_fixed_size(
             p_start = get_page_number(spans[i][0], page_starts, pages)
             p_end = get_page_number(spans[j - 1][1] - 1, page_starts, pages)
             heading = (
-                f"Trang {p_start}" if p_start == p_end else f"Trang {p_start} - {p_end}"
+                f"Page {p_start}" if p_start == p_end else f"Page {p_start} - {p_end}"
             )
             all_chunks.append(
                 make_chunk(

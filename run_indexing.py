@@ -1,6 +1,7 @@
 """
-Script chạy toàn bộ quy trình tiền xử lý và lập chỉ mục:
-Raw Data (PDF/DOCX/DOC/TXT) -> Extract (kèm Markdown Tables) -> Clean -> Chunk (S3) -> FAISS Indexing (GPU) -> Lưu đĩa
+Offline indexing execution script:
+Extracts documents (PDF/DOCX/DOC/TXT), cleans text, runs structural chunking,
+computes vector embeddings, and builds FAISS index.
 """
 
 import os
@@ -8,7 +9,6 @@ import sys
 import glob
 import time
 
-# Cấu hình UTF-8 cho Windows console để tránh UnicodeEncodeError
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -28,7 +28,8 @@ from src.chunking import chunk_structural, save_chunks_to_jsonl
 from src.index import VectorIndex
 
 
-def run_pipeline_indexing(config_path: str = "config/config.yaml"):
+def run_pipeline_indexing(config_path: str = "config/config.yaml") -> None:
+    """Execute complete ingestion pipeline: extract -> clean -> chunk -> index."""
     cfg = load_config(config_path)
     raw_dir = cfg["paths"]["raw_dir"]
     processed_dir = cfg["paths"]["processed_dir"]
@@ -40,16 +41,14 @@ def run_pipeline_indexing(config_path: str = "config/config.yaml"):
     os.makedirs(index_dir, exist_ok=True)
 
     print("=" * 60)
-    print("BƯỚC 1: TRÍCH XUẤT VÀ LÀM SẠCH VĂN BẢN")
+    print("STEP 1: DOCUMENT EXTRACTION AND TEXT CLEANING")
     print("=" * 60)
 
-    # Lấy toàn bộ file PDF, DOCX, DOC, TXT trong data/raw/
     supported_exts = ["*.pdf", "*.docx", "*.doc", "*.txt"]
     file_paths = []
     for ext in supported_exts:
         file_paths.extend(glob.glob(os.path.join(raw_dir, ext)))
 
-    # Tránh xử lý trùng lặp nếu cả file .doc và .docx cùng tồn tại
     filtered_paths = []
     for fp in file_paths:
         base, ext = os.path.splitext(fp)
@@ -59,51 +58,53 @@ def run_pipeline_indexing(config_path: str = "config/config.yaml"):
     file_paths = sorted(list(set(filtered_paths)))
 
     if not file_paths:
-        print(f"[!] LỖI: Không tìm thấy tài liệu nào trong '{raw_dir}'!")
-        print("    Vui lòng copy các file .pdf, .docx, .doc hoặc .txt vào data/raw/ trước khi chạy.")
+        print(f"[!] Error: No documents found in '{raw_dir}'!")
+        print("    Please place .pdf, .docx, .doc, or .txt files into data/raw/ before running.")
         return
 
-    print(f"[*] Tìm thấy {len(file_paths)} tài liệu hợp lệ. Bắt đầu xử lý...")
+    print(f"[*] Found {len(file_paths)} valid documents. Beginning extraction...")
     all_pages_data = []
 
     for fpath in file_paths:
         fname = os.path.basename(fpath)
-        print(f"  -> Đang trích xuất: {fname}...")
+        print(f"  -> Extracting: {fname}...")
         try:
             pages = extract_document(fpath)
             all_pages_data.extend(pages)
-            print(f"     [+] Thành công: {len(pages)} trang/đoạn.")
+            print(f"     [+] Extracted {len(pages)} pages/blocks.")
         except Exception as e:
-            print(f"     [!] Lỗi khi xử lý {fname}: {e}")
+            print(f"     [!] Error processing {fname}: {e}")
 
     print("\n" + "=" * 60)
-    print("BƯỚC 2: PHÂN ĐOẠN THEO CẤU TRÚC ĐIỀU/KHOẢN & BẢNG BIỂU")
+    print("STEP 2: STRUCTURAL CHUNKING")
     print("=" * 60)
     t0 = time.time()
     chunks = chunk_structural(
-        all_pages_data, max_tokens=chunk_cfg.get("max_tokens", 512))
-    print(
-        f"[+] Đã tạo ra tổng cộng {len(chunks)} chunks (Thời gian: {time.time() - t0:.2f}s).")
+        all_pages_data,
+        max_tokens=chunk_cfg.get("max_tokens", 512),
+    )
+    print(f"[+] Created {len(chunks)} chunks total (Elapsed: {time.time() - t0:.2f}s).")
 
-    # Lưu chunks ra data/processed/
     chunks_output_path = os.path.join(processed_dir, "chunks_structural.jsonl")
     save_chunks_to_jsonl(chunks, chunks_output_path)
-    print(f"[+] Đã lưu danh sách chunk vào: {chunks_output_path}")
+    print(f"[+] Serialized chunks to: {chunks_output_path}")
 
     print("\n" + "=" * 60)
-    print("BƯỚC 3: TÍNH VECTOR EMBEDDING VÀ DỰNG FAISS INDEX")
+    print("STEP 3: COMPUTING EMBEDDINGS AND BUILDING FAISS INDEX")
     print("=" * 60)
     idx = VectorIndex(
-        model_name=emb_cfg["name"], device=emb_cfg.get("device", "cuda"))
+        model_name=emb_cfg["name"],
+        device=emb_cfg.get("device", "cuda"),
+    )
     idx.build_index(
         chunks=chunks,
         batch_size=emb_cfg.get("batch_size", 8),
-        output_dir=index_dir
+        output_dir=index_dir,
     )
 
     print("\n" + "=" * 60)
-    print("HOÀN TẤT XÂY DỰNG INDEX THÀNH CÔNG!")
-    print(f"   Dữ liệu sẵn sàng tại: {index_dir}")
+    print("INDEXING COMPLETED SUCCESSFULLY!")
+    print(f"Artifacts ready at: {index_dir}")
     print("=" * 60)
 
 

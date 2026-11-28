@@ -1,58 +1,57 @@
-# Cố định seed để kết quả chạy (RAG / Random split) không bị biến động qua các lần test
+# Random seed for reproducibility across experiment runs
 seed: 42
 
-# Cấu hình đường dẫn lưu trữ dữ liệu của dự án
+# Storage paths for project data and artifacts
 paths:
-  raw_dir: "data/raw" # Đầu vào: File PDF, Docx thô
-  processed_dir: "data/processed" # Đầu ra: Chunks đã làm sạch và phân đoạn
-  index_dir: "data/index" # Lưu file chỉ mục FAISS index
-  qa_dir: "data/qa" # Bộ dữ liệu test benchmark (Ground truth QA)
-  results_dir: "results" # Lưu log / metric đánh giá
+  raw_dir: "data/raw"             # Raw PDF, DOCX, DOC, TXT source files
+  processed_dir: "data/processed" # Cleaned and segmented text chunks
+  index_dir: "data/index"         # Serialized FAISS index and chunk metadata
+  qa_dir: "data/qa"               # Benchmark question-answering evaluation datasets
+  results_dir: "results"          # Evaluation logs, summaries, and metric reports
 
-# Cấu hình các mô hình trong pipeline RAG
+# Model configurations across RAG components
 models:
-  # 1. Embedding model: Chuyển văn bản thành vector ngữ nghĩa
+  # 1. Embedding model: Encodes text into dense semantic vector representations
   embedding:
-    name: "AITeamVN/Vietnamese_Embedding" # Model bge-m3 fine-tuned riêng cho tiếng Việt
-    dim: 1024 # Kích thước vector output
-    max_seq_length: 512 # Cố định 512 tokens để tối ưu tốc độ và khớp với kích thước chunk
-    batch_size: 16 # Tăng batch size để lập chỉ mục nhanh hơn
-    normalize: true # Chuẩn hóa L2 vector để dùng Cosine Similarity / Inner Product
-    query_prefix: "" # Prefix cho câu hỏi (bản này không dùng)
-    passage_prefix: "" # Prefix cho đoạn văn (bản này không dùng)
-    # CUDA dùng khi build index offline. Khi chạy chat online, dùng CPU trong code để tránh ăn VRAM.
-    device: "cuda"
+    name: "AITeamVN/Vietnamese_Embedding" # Fine-tuned bge-m3 model for Vietnamese
+    dim: 1024                            # Output vector dimensionality
+    max_seq_length: 512                  # Fixed context window for optimal speed and chunk fitting
+    batch_size: 16                       # Batch size for offline index construction
+    normalize: true                      # L2 vector normalization for cosine similarity
+    query_prefix: ""                     # Optional query prefix
+    passage_prefix: ""                   # Optional passage prefix
+    device: "cuda"                       # CUDA device used during offline indexing
 
-  # 2. Reranker model: Cross-Encoder chấm điểm và xếp hạng lại top k kết quả
+  # 2. Reranker model: Cross-Encoder for deep semantic scoring
   reranker:
-    name: "thanhtantran/Vietnamese_Reranker" # Model Cross-Encoder học trên 1.1M cặp dữ liệu tiếng Việt
-    top_n_to_rerank: 10 # Lấy top 10 từ Hybrid Search (BM25 + Vector) đưa vào Rerank (tối ưu tốc độ)
-    top_k_final: 5 # Giữ lại top 5 đoạn có điểm cao nhất để nạp vào LLM
-    device: "cpu" # Ép chạy trên CPU để nhường 100% VRAM cho LLM
+    name: "thanhtantran/Vietnamese_Reranker" # Pretrained Cross-Encoder for Vietnamese
+    top_n_to_rerank: 10                     # Top candidate count retrieved for reranking
+    top_k_final: 5                          # Final top chunks retained for LLM context
+    device: "cpu"                           # Run on CPU to preserve VRAM for the generation model
 
-  # 3. Generator (LLM): Mô hình sinh câu trả lời dựa trên context
+  # 3. Generator model: Generates grounded answers conditioned on context
   llm:
-    name: "Qwen/Qwen2.5-3B-Instruct" # LLM 3B thông số, tối ưu tốt cho tiếng Việt
-    quantization: "4bit" # Lượng tử hóa 4-bit (bitsandbytes) để vừa GPU 4GB VRAM
-    max_new_tokens: 600 # Tăng từ 350 lên 600 token để tránh bị cắt cụt câu khi trả lời các điều khoản dài
-    temperature: 0.1 # Nhiệt độ thấp (0.1) để giảm hallucination, bám sát context
-    device: "cuda" # Giữ cố định LLM trên GPU
+    name: "Qwen/Qwen2.5-3B-Instruct" # Instruction-tuned 3B parameter model
+    quantization: "4bit"             # 4-bit NF4 quantization to fit within limited VRAM
+    max_new_tokens: 600              # Maximum generation token budget
+    temperature: 0.1                 # Low temperature to suppress hallucinations
+    device: "cuda"                   # Pin LLM on GPU
 
-# Cấu hình chiến lược cắt nhỏ văn bản (Chunking)
+# Text chunking configuration
 chunking:
-  strategy: "structural" # Cắt theo cấu trúc văn bản pháp luật (Điều / Khoản)
-  max_tokens: 512 # Kích thước tối đa của 1 chunk (nằm an toàn trong max_seq_length 2048)
-  overlap_ratio: 0.15 # Đè (gối đầu) 15% tokens giữa 2 chunk liền kề để tránh mất ngữ cảnh giáp ranh
+  strategy: "structural" # Structural legal document chunking (Chapter / Article / Clause)
+  max_tokens: 512        # Maximum token count per chunk
+  overlap_ratio: 0.15    # Sliding window overlap ratio between adjacent chunks
 
-# Cấu hình tầng truy xuất thông tin (Retrieval & Filtering)
+# Retrieval and filtering configurations
 retrieval:
   bm25:
-    k1: 1.5 # Tham số kiểm soát độ bão hòa tần suất từ (Term Frequency)
-    b: 0.75 # Tham số phạt độ dài văn bản (Document Length Normalization)
-    mode: "dual" # Chế độ tách từ cho BM25: 'dual' (lai ghép âm tiết + từ ghép tiếng Việt)
+    k1: 1.5              # Term frequency saturation parameter
+    b: 0.75              # Document length normalization parameter
+    mode: "dual"         # Vietnamese tokenization mode: 'dual' (syllables + compound words)
   rrf:
-    k: 20 # Giảm hằng số k từ 60 xuống 20 để tạo độ dốc thứ hạng rõ ràng hơn cho các rank đầu
-    weight_dense: 0.7 # Trọng số ưu tiên vector ngữ nghĩa (Dense)
-    weight_bm25: 0.3 # Trọng số từ khóa chính xác (BM25)
-    bm25_top_candidates: 10 # Giới hạn top 10 từ BM25 để tránh nhiễu từ vựng kéo tụt thứ hạng ngữ nghĩa
-  refusal_threshold: 0.05 # Ngưỡng tau: Nếu score top-1 sau Rerank < 0.05 -> Từ chối trả lời (Out-of-domain)
+    k: 20                # Reciprocal Rank Fusion constant
+    weight_dense: 0.7    # Priority weight for dense vector similarity
+    weight_bm25: 0.3     # Priority weight for BM25 lexical match
+    bm25_top_candidates: 10 # Candidate cutoff for BM25 to limit vocabulary noise
+  refusal_threshold: 0.05   # Minimum top-1 confidence score required to answer (Refusal Gate)

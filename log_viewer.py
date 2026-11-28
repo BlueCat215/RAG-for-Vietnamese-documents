@@ -1,7 +1,6 @@
 """
-Log Viewer: Mở một terminal riêng hiển thị realtime từng bước xử lý RAG.
-Chạy độc lập: python log_viewer.py
-app.py sẽ tự spawn script này khi khởi động.
+Real-time log viewer utility monitoring RAG pipeline debug outputs.
+Equivalent to `tail -f` for tracking pipeline step execution.
 """
 
 import os
@@ -12,15 +11,14 @@ import argparse
 
 
 def find_latest_log(log_dir: str = "logs") -> str | None:
-    """Tìm file log mới nhất trong thư mục logs/."""
+    """Find the most recent log file in the logs directory."""
     pattern = os.path.join(log_dir, "rag_debug_*.txt")
     files = sorted(glob.glob(pattern))
     return files[-1] if files else None
 
 
-def tail_file(filepath: str, poll_interval: float = 0.3):
-    """Đọc và in nội dung file log liên tục (giống `tail -f`)."""
-    # Cấu hình UTF-8 cho Windows console
+def tail_file(filepath: str, poll_interval: float = 0.3) -> None:
+    """Follow and print file additions continuously."""
     if sys.platform == "win32":
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -29,13 +27,12 @@ def tail_file(filepath: str, poll_interval: float = 0.3):
 
     print("=" * 70)
     print("  RAG PIPELINE - DEBUG TERMINAL")
-    print(f"  Đang theo dõi: {filepath}")
-    print("  Nhấn Ctrl+C để thoát")
+    print(f"  Monitoring file: {filepath}")
+    print("  Press Ctrl+C to exit")
     print("=" * 70)
     print()
 
     with open(filepath, "r", encoding="utf-8", errors="replace") as f:
-        # Nhảy đến cuối file để chỉ in nội dung mới
         f.seek(0, 2)
         while True:
             line = f.readline()
@@ -46,8 +43,8 @@ def tail_file(filepath: str, poll_interval: float = 0.3):
 
 
 def wait_for_log(log_dir: str = "logs", timeout: float = 30.0) -> str | None:
-    """Chờ file log mới xuất hiện trong thư mục logs/."""
-    print(f"[*] Đang chờ file log trong '{log_dir}'...")
+    """Poll until a log file appears in the logs directory."""
+    print(f"[*] Waiting for log file in '{log_dir}'...")
     deadline = time.time() + timeout
     while time.time() < deadline:
         path = find_latest_log(log_dir)
@@ -58,11 +55,9 @@ def wait_for_log(log_dir: str = "logs", timeout: float = 30.0) -> str | None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="RAG Pipeline Debug Terminal")
-    parser.add_argument("--log-dir", default="logs",
-                        help="Thư mục chứa file log")
-    parser.add_argument("--file", default=None,
-                        help="Đường dẫn file log cụ thể")
+    parser = argparse.ArgumentParser(description="RAG Pipeline Debug Log Viewer")
+    parser.add_argument("--log-dir", default="logs", help="Directory containing log files")
+    parser.add_argument("--file", default=None, help="Explicit log file path to follow")
     args = parser.parse_args()
 
     if args.file and os.path.exists(args.file):
@@ -73,13 +68,13 @@ def main():
             log_path = wait_for_log(args.log_dir)
 
     if not log_path:
-        print(f"[!] Không tìm thấy file log. Hãy chạy app.py trước.")
+        print("[!] No log file found. Please run app.py or run_query.py first.")
         sys.exit(1)
 
     try:
         tail_file(log_path)
     except KeyboardInterrupt:
-        print("\n[*] Debug terminal đã đóng.")
+        print("\n[*] Debug terminal closed.")
 
 
 if __name__ == "__main__":

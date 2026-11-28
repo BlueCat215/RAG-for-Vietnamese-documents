@@ -1,10 +1,9 @@
-"""
-Chiến lược 3 (S3 - Structural): Phân đoạn theo cấu trúc Chương / Điều / Khoản văn bản pháp quy.
-"""
+"""Structural chunking strategy based on legal document hierarchy (Chapter / Article / Clause - S3)."""
 
-import re
 import bisect
+import re
 from typing import List, Dict, Any, Tuple, Optional
+from src.chunking.recursive import chunk_recursive, recursive_split_spans
 from src.chunking.utils import (
     group_by_doc,
     build_doc_text,
@@ -13,10 +12,10 @@ from src.chunking.utils import (
     make_chunk,
     estimate_token_count,
 )
-from src.chunking.recursive import chunk_recursive, recursive_split_spans
 
 _ARTICLE_RE = re.compile(
-    r"^[ \t]*(Điều[ \t]+\d+[a-zđ]*\.[ \t]*[^\n]*)", re.MULTILINE)
+    r"^[ \t]*(Điều[ \t]+\d+[a-zđ]*\.[ \t]*[^\n]*)", re.MULTILINE
+)
 _CHAPTER_RE = re.compile(
     r"^[ \t]*(Chương[ \t]+(?:[IVXLCDM]+|\d+)\b[^\n]{0,100})(?:\n[ \t]*([^\n\.\:0-9]{3,100}))?[ \t]*$",
     re.MULTILINE,
@@ -60,33 +59,55 @@ def _find_clauses(full_text: str, lo: int, hi: int) -> List["re.Match[str]"]:
     return out
 
 
-def _chunk_structural_doc(doc_id: str, doc_pages: List[Dict[str, Any]], max_tokens: int,
-                          split_chars: int, split_overlap: int) -> List[Dict[str, Any]]:
+def _chunk_structural_doc(
+    doc_id: str,
+    doc_pages: List[Dict[str, Any]],
+    max_tokens: int,
+    split_chars: int,
+    split_overlap: int,
+) -> List[Dict[str, Any]]:
     full_text, page_starts, pages = build_doc_text(doc_pages)
     chapters = _find_chapters(full_text)
     chapter_starts = [c[0] for c in chapters]
     articles = _find_articles(full_text)
 
     if not articles:
-        fb = chunk_recursive(doc_pages)
-        for c in fb:
+        fallback_chunks = chunk_recursive(doc_pages)
+        for c in fallback_chunks:
             c["strategy"] = "structural_fallback_recursive"
-        return fb
+        return fallback_chunks
 
     chunks: List[Dict[str, Any]] = []
     counter = 0
 
     def span_pages(s: int, e: int) -> Tuple[int, int]:
-        return (get_page_number(s, page_starts, pages),
-                get_page_number(max(s, e - 1), page_starts, pages))
+        return (
+            get_page_number(s, page_starts, pages),
+            get_page_number(max(s, e - 1), page_starts, pages),
+        )
 
-    def emit(text: str, p_start: int, p_end: int, heading: str, clause: Optional[str], strategy: str) -> None:
+    def emit(
+        text: str,
+        p_start: int,
+        p_end: int,
+        heading: str,
+        clause: Optional[str],
+        strategy: str,
+    ) -> None:
         nonlocal counter
-        chunks.append(make_chunk(doc_id, "s3", counter, text,
-                      p_start, p_end, heading, clause, strategy))
+        chunks.append(
+            make_chunk(doc_id, "s3", counter, text, p_start, p_end, heading, clause, strategy)
+        )
         counter += 1
 
-    def emit_pieces(prefix: str, lo: int, hi: int, heading: str, clause: Optional[str], strategy: str) -> None:
+    def emit_pieces(
+        prefix: str,
+        lo: int,
+        hi: int,
+        heading: str,
+        clause: Optional[str],
+        strategy: str,
+    ) -> None:
         budget = max(300, split_chars - len(prefix))
         for s, e in recursive_split_spans(full_text, lo, hi, budget, split_overlap):
             s, e = trim_span(full_text, s, e)
@@ -94,10 +115,9 @@ def _chunk_structural_doc(doc_id: str, doc_pages: List[Dict[str, Any]], max_toke
                 continue
             ps, pe = span_pages(s, e)
             body = full_text[s:e]
-            emit(f"{prefix}\n{body}" if prefix else body,
-                 ps, pe, heading, clause, strategy)
+            chunk_content = f"{prefix}\n{body}" if prefix else body
+            emit(chunk_content, ps, pe, heading, clause, strategy)
 
-    # 1. Phần mở đầu trước Điều 1
     pre_s, pre_e = trim_span(full_text, 0, articles[0].start(1))
     if pre_e - pre_s >= 40:
         pre_text = full_text[pre_s:pre_e]
@@ -108,12 +128,12 @@ def _chunk_structural_doc(doc_id: str, doc_pages: List[Dict[str, Any]], max_toke
         else:
             emit_pieces("", pre_s, pre_e, heading, None, "structural_preamble")
 
-    # 2. Duyệt từng Điều
     for i, m in enumerate(articles):
         art_start = m.start(1)
         title_end = m.end(1)
-        next_art_start = articles[i +
-                                  1].start(1) if i + 1 < len(articles) else len(full_text)
+        next_art_start = (
+            articles[i + 1].start(1) if i + 1 < len(articles) else len(full_text)
+        )
         art_end = next_art_start
 
         ch_idx = bisect.bisect_right(chapter_starts, art_start)
@@ -125,27 +145,29 @@ def _chunk_structural_doc(doc_id: str, doc_pages: List[Dict[str, Any]], max_toke
                 art_end = rm.start()
 
         article_title = m.group(1).strip()
-        current_chapter = chapters[ch_idx -
-                                   1][1] if ch_idx - 1 >= 0 else "Quy định chung"
+        current_chapter = (
+            chapters[ch_idx - 1][1] if ch_idx - 1 >= 0 else "Quy định chung"
+        )
         parent_header = f"{current_chapter} - {article_title}"
 
         art_s, art_e = trim_span(full_text, art_start, art_end)
         article_body = full_text[art_s:art_e]
         p_start, p_end = span_pages(art_s, art_e)
 
-        # 2a. Điều vừa vặn
         whole_text = f"{current_chapter}\n{article_body}"
         if estimate_token_count(whole_text) <= max_tokens:
             emit(whole_text, p_start, p_end, parent_header, None, "structural")
             continue
 
-        # 2b. Điều dài -> tách theo Khoản
         clause_matches = _find_clauses(full_text, title_end, art_end)
         if clause_matches:
             for c_i, cm in enumerate(clause_matches):
                 c_start = title_end if c_i == 0 else cm.start(1)
-                c_end = clause_matches[c_i + 1].start(
-                    1) if c_i + 1 < len(clause_matches) else art_end
+                c_end = (
+                    clause_matches[c_i + 1].start(1)
+                    if c_i + 1 < len(clause_matches)
+                    else art_end
+                )
                 s, e = trim_span(full_text, c_start, c_end)
                 if s >= e:
                     continue
@@ -154,23 +176,25 @@ def _chunk_structural_doc(doc_id: str, doc_pages: List[Dict[str, Any]], max_toke
                 candidate = f"{prefix}\n{full_text[s:e]}"
                 if estimate_token_count(candidate) <= max_tokens:
                     ps, pe = span_pages(s, e)
-                    emit(candidate, ps, pe, parent_header,
-                         clause_label, "structural_clause")
+                    emit(candidate, ps, pe, parent_header, clause_label, "structural_clause")
                 else:
-                    emit_pieces(prefix, s, e, parent_header,
-                                clause_label, "structural_clause_split")
+                    emit_pieces(prefix, s, e, parent_header, clause_label, "structural_clause_split")
         else:
-            emit_pieces(parent_header, title_end, art_end,
-                        parent_header, None, "structural_split")
+            emit_pieces(parent_header, title_end, art_end, parent_header, None, "structural_split")
 
     return chunks
 
 
-def chunk_structural(pages_data: List[Dict[str, Any]], max_tokens: int = 512,
-                     split_chars: int = 1200, split_overlap: int = 100) -> List[Dict[str, Any]]:
-    """Cắt văn bản theo cấu trúc Chương / Điều / Khoản."""
+def chunk_structural(
+    pages_data: List[Dict[str, Any]],
+    max_tokens: int = 512,
+    split_chars: int = 1200,
+    split_overlap: int = 100,
+) -> List[Dict[str, Any]]:
+    """Segment documents structurally based on Chapters, Articles, and Clauses."""
     all_chunks: List[Dict[str, Any]] = []
     for doc_id, doc_pages in group_by_doc(pages_data).items():
-        all_chunks.extend(_chunk_structural_doc(
-            doc_id, doc_pages, max_tokens, split_chars, split_overlap))
+        all_chunks.extend(
+            _chunk_structural_doc(doc_id, doc_pages, max_tokens, split_chars, split_overlap)
+        )
     return all_chunks
